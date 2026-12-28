@@ -1,0 +1,5 @@
+setuptools>=77
+setuptools-rust
+setuptools_scm>=6.2
+wheel
+pybind11>=3
