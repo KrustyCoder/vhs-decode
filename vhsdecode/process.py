@@ -23,7 +23,7 @@ import vhsdecode.formats as vhs_formats
 from vhsdecode.addons.chromasep import ChromaSepClass
 from vhsdecode.addons.chromaAFC import ChromaAFC
 
-from vhsdecode.demod import replace_spikes, unwrap_hilbert, smooth_spikes
+from vhsdecode.demod import replace_spikes, unwrap_hilbert
 
 from vhsdecode.field import field_class_from_formats
 from vhsdecode.video_eq import VideoEQ
@@ -46,7 +46,7 @@ from vhsdecode.compute_video_filters import (
 )
 from vhsdecode import compute_video_filters as cvf
 from vhsdecode.demodcache import DemodCacheTape
-from vhsdecode.rust_utils import sosfiltfilt_rust
+from vhsdecode.filters import sosfiltfilt as filter_sos
 from vhsdecode.dbwriter import DBWriter
 
 
@@ -1341,7 +1341,7 @@ class VHSRFDecode(ldd.RFDecode):
         del raw_filtered
         # Downconvert to single precision for some possible speedup since we don't need
         # super high accuracy for the dropout detection.
-        env = sosfiltfilt_rust(self.Filters["FEnvPost"], raw_env)
+        env = filter_sos(self.Filters["FEnvPost"], raw_env)
 
         del raw_env
         env_mean = np.mean(env)
@@ -1351,7 +1351,7 @@ class VHSRFDecode(ldd.RFDecode):
         if len(np.where(env == 0)[0]) == 0:  # checks for zeroes on env
             if self._high_boost is not None:
                 data_filtered = npfft.ifft(indata_fft).real
-                high_part = sosfiltfilt_rust(self.Filters["RFTop"], data_filtered) * (
+                high_part = filter_sos(self.Filters["RFTop"], data_filtered) * (
                     (env_mean * 0.9) / env
                 )
                 del data_filtered
@@ -1365,11 +1365,6 @@ class VHSRFDecode(ldd.RFDecode):
             del indata_fft
 
         # FM demodulator
-        # test1 = np.angle(hilbert)
-        # from vhsd_rust import complex_angle_py
-        # test2 = hilbert
-        # print(test1 - test2)
-        # np.savez_compressed("hilbert_data", data=hilbert)
         demod = unwrap_hilbert(hilbert, self.freq_hz)
 
         # If there are obviously out of bounds values, do an extra demod on a diffed waveform and
@@ -1384,11 +1379,6 @@ class VHSRFDecode(ldd.RFDecode):
 
                 demod = replace_spikes(demod, demod_b, check_value)
                 del demod_b
-                # Not used yet, needs more testing.
-                # 2.2 seems to be a sweet spot between reducing spikes and not causing
-                # more
-                if False:
-                    demod = smooth_spikes(demod, check_value * 2.2)
 
         # Disabled if sharpness level is zero (default).
         # TODO: This should be done after the deemphasis steps

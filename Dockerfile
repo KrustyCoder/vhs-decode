@@ -3,7 +3,7 @@ FROM rust:1.90.0-slim-bookworm@sha256:64232e656c058f4468e8d024e990acff04f0fd5a5c
 ENV PATH="/opt/venv/bin:${PATH}" PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 \
     SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0
-RUN --mount=type=bind,target=/src \
+RUN --mount=type=bind,source=docker,target=/deps \
     --mount=type=secret,id=ca,mode=0444,target=/run/secrets/ca \
     set -eu; \
     ca=/etc/ssl/certs/ca-certificates.crt; \
@@ -16,11 +16,11 @@ RUN --mount=type=bind,target=/src \
         python3-venv python3-dev g++ ffmpeg libportaudio2; \
     rm -rf /var/lib/apt/lists/*; \
     python3 -m venv /opt/venv; \
-    pip install --no-cache-dir --require-hashes --only-binary=:all: -r /src/docker/requirements.lock; \
-    cd /src; cargo fetch --locked
+    pip install --no-cache-dir --require-hashes --only-binary=:all: -r /deps/requirements.lock; \
+    mkdir -p /tmp/ref/src; cp /deps/reference/Cargo.* /tmp/ref/; \
+    cd /tmp/ref; touch src/lib.rs; cargo fetch --locked
 
 ENV CARGO_NET_OFFLINE=true PIP_NO_INDEX=1
-WORKDIR /tmp
 FROM base AS decoder
 RUN --network=none --mount=type=bind,target=/src,rw \
     pip install --no-cache-dir --no-build-isolation --no-deps /src && pip check

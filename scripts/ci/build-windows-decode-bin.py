@@ -90,7 +90,7 @@ PyInstaller.__main__.run(
     [
         "decode.py",
         "--collect-all",
-        "vhsd_rust",
+        "vhsdecode._native",
         "--add-data",
         "vhsdecode/format_defs;vhsdecode/format_defs",
         "--add-data",

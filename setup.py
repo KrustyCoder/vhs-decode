@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 from setuptools import setup
+from pybind11.setup_helpers import Pybind11Extension
+import glob
 import shutil
 import os
 import distutils.ccompiler
@@ -26,10 +28,6 @@ else:
     extra_compile_args=[]
     extra_link_args=[]
 
-# Release/performance safety: default Rust extension builds to cargo's
-# release profile unless a caller explicitly overrides it.
-os.environ.setdefault("SETUPTOOLS_RUST_CARGO_PROFILE", "release")
-
 setup(
     # name='ld-decode',
     # version='7',
@@ -45,6 +43,7 @@ setup(
     #    'Topic :: Multimedia :: Video :: Capture',
     # ],
     setup_requires=["cython"],
+    py_modules=["vhsd_rust"],
     packages=[
         "lddecode",
         "vhsdecode",
@@ -70,7 +69,16 @@ setup(
     #    'cvbs-decode',
     #    'hifi-decode',
     # ],
-    ext_modules=cythonize([
+    ext_modules=[
+        Pybind11Extension(
+            "vhsdecode._native",
+            ["cpp/bindings.cpp"],
+            cxx_std=17,
+            depends=sorted(glob.glob("cpp/*.hpp")),
+            extra_compile_args=["/fp:strict"] if compiler.compiler_type == "msvc"
+                               else ["-O3", "-fno-fast-math", "-ffp-contract=off"],
+        )
+    ] + cythonize([
         Extension(
             "vhsdecode.sync",
             ["vhsdecode/sync.pyx"],

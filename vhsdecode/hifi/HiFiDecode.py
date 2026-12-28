@@ -11,7 +11,7 @@ from setproctitle import setproctitle
 from multiprocessing import current_process
 from copy import deepcopy
 
-from vhsdecode.rust_utils import sosfiltfilt_rust
+from vhsdecode.filters import sosfiltfilt as filter_sos
 import string
 from random import SystemRandom
 
@@ -251,7 +251,7 @@ class AFEFilterable:
         )
 
     def work(self, data):
-        return sosfiltfilt_rust(self.bandpass, data)
+        return filter_sos(self.bandpass, data)
 
 class FMDiscriminator:
     def __init__(
@@ -1609,7 +1609,7 @@ class HiFiDecode:
         audio_process_params: HiFiAudioParams,
     ) -> Tuple[list[Tuple[float, float, float, float]], np.array, np.array]:
         # remove audible frequencies to avoid detecting them as peaks
-        filtered_signal = sosfiltfilt_rust(
+        filtered_signal = filter_sos(
             audio_process_params.hs_sos, audio
         )
         filtered_signal = np.ascontiguousarray(filtered_signal, dtype=REAL_DTYPE)

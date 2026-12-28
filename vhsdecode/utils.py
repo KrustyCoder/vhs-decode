@@ -4,7 +4,7 @@ import scipy.signal as signal
 import scipy
 import numba as nb
 from numba import njit
-from vhsdecode.rust_utils import sosfiltfilt_rust
+from vhsdecode.filters import sosfiltfilt as filter_sos
 
 SCIPY_1_5_OR_HIGHER = parse(scipy.__version__) >= Version("1.5.0")
 
@@ -27,7 +27,7 @@ def gen_compl_wave_at_frequency(frequency, sample_frequency, num_samples):
 
 def filter_simple(data, filter_coeffs):
     # return signal.sosfiltfilt(filter_coeffs, data)
-    return sosfiltfilt_rust(filter_coeffs, data)
+    return filter_sos(filter_coeffs, data)
 
 
 @njit(cache=True)

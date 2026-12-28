@@ -32,7 +32,7 @@ from vhsdecode.cmdcommons import (
     test_output_file,
 )
 from vhsdecode.formats import TAPE_SPEEDS
-from vhsd_rust import check_debug
+from vhsdecode._native import check_debug
 
 supported_tape_formats = {
     "VHS",
@@ -765,7 +765,7 @@ def main(args=None, use_gui=False):
     )
 
     if check_debug():
-        logger.warning("Rust modules are compiled in debug mode! vhs-decode will run slower.")
+        logger.warning("The C++ module is compiled in debug mode! vhs-decode will run slower.")
 
     signal.signal(signal.SIGINT, original_sigint_handler)
 

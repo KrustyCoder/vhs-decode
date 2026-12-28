@@ -94,7 +94,7 @@ PyInstaller.__main__.run(
     [
         "decode.py",
         "--collect-all",
-        "vhsd_rust",
+        "vhsdecode._native",
         "--collect-all",
         "PyQt6",
         "--collect-all",
