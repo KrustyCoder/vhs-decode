@@ -6,6 +6,8 @@ for tree in reference candidate; do
     (cd "$tree" && python setup.py build_ext --inplace)
 done
 
+PYTHONPATH="$PWD/reference" python candidate/docker/check_stages.py
+
 if (( $# == 0 )); then
     set -- "${BASIC_TESTS[@]}" "${MUTATION_TESTS[@]}"
 fi

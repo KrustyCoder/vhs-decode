@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import numpy as np
+from vhsdecode._native import find_dropouts_rf
 from numba import njit
 import math
 
@@ -25,39 +26,6 @@ def find_crossings(data, threshold):
     # TODO: See if we can avoid reduntantly looking for both up and
     # down crossing when we just need one of them.
     return crossings
-
-
-@njit(cache=True, nogil=True, fastmath=True)
-def find_dropouts_rf(env, start_rf, end_rf, threshold, hysteresis, merge_threshold):
-    # list of tuples containing start and end
-    down_thresh = threshold
-    up_thresh = threshold * hysteresis
-
-    dropouts = []
-    dropout_idx = -1
-    
-    for i in range(start_rf, end_rf):
-        v = env[i]
-        dropout_ended = False
-
-        if v <= down_thresh:
-            if dropout_idx == -1 or (dropout_ended := dropouts[dropout_idx][1] != -1 and i - dropouts[dropout_idx][1] > merge_threshold):
-                # start dropout if none exist or distance from previous is greater than the merge threshold
-                dropout_idx += 1
-                dropouts.append((i, -1))
-            elif dropout_ended:
-                # continue existing dropout
-                dropouts[dropout_idx] = (dropouts[dropout_idx][0], -1)
-        elif v >= up_thresh:
-            # end dropout
-            if dropout_idx != -1 and dropouts[dropout_idx][1] == -1:
-                dropouts[dropout_idx] = (dropouts[dropout_idx][0], i)
-
-    if dropout_idx != -1 and dropouts[dropout_idx][1] == -1:
-        # set the dropout ending to the last sample when the dropout happens at the end of the field
-        dropouts[dropout_idx] = (dropouts[dropout_idx][0], end_rf)
-
-    return dropouts
 
 
 def detect_dropouts_rf(field, dod_options):

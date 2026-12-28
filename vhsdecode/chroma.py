@@ -12,20 +12,13 @@ from numba.experimental import jitclass
 from functools import cache
 
 
-@njit(cache=True, nogil=True, fastmath=True)
-def chroma_to_u16(chroma):
-    """
-    Scale the chroma output array to a 16-bit value for output.
-    """
-    S16_ABS_MAX = 32767.0
-    N = len(chroma)
+from vhsdecode._native import (
+    chroma_to_u16,
+    comb_c_ntsc,
+    comb_c_pal,
+    shift_chroma_and_remove_dc,
+)
 
-    out = np.empty(N, dtype=np.uint16)
-
-    for i in range(N):
-        out[i] = np.uint16(chroma[i] + S16_ABS_MAX)
-        
-    return out
 
 @njit(cache=False, nogil=True, fastmath=True)
 def chroma_automatic_gain(
@@ -135,52 +128,6 @@ def chroma_automatic_gain(
         return np.mean(valid_amps[:valid_count]), noise_floor
 
     return 0.0, noise_floor
-
-
-@njit(cache=True, nogil=True)
-def comb_c_pal(data, line_len):
-    """Very basic comb filter, adds the signal together with a signal delayed by 2H,
-    and one advanced by 2H
-    line by line. VCRs do this to reduce crosstalk.
-    Helps chroma stability on LP tapes in particular.
-    (VCRs only adds delayed by 1h instead)
-    """
-
-    # TODO: Compensate for PAL quarter cycle offset
-    data2 = data.copy()
-    numlines = len(data) // line_len
-    for line_num in range(16, numlines - 2):
-        adv2h = data2[(line_num + 2) * line_len : (line_num + 3) * line_len]
-        delayed2h = data2[(line_num - 2) * line_len : (line_num - 1) * line_len]
-        line_slice = data[line_num * line_len : (line_num + 1) * line_len]
-        # Let the delayed signal contribute 1/4 and advanced 1/4.
-        # Could probably make the filtering configurable later.
-        data[line_num * line_len : (line_num + 1) * line_len] = (
-            (line_slice * 2) - (delayed2h) - adv2h
-        ) / 4
-    return data
-
-
-@njit(cache=True, nogil=True)
-def comb_c_ntsc(data, line_len):
-    """Very basic comb filter, adds the signal together with a signal delayed by 1H,
-    and one advanced by 1h
-    line by line. VCRs do this to reduce crosstalk.
-    (VCRs only adds delayed by 1h instead)
-    """
-
-    data2 = data.copy()
-    numlines = len(data) // line_len
-    for line_num in range(16, numlines - 2):
-        advanced1h = data2[(line_num + 1) * line_len : (line_num + 2) * line_len]
-        delayed1h = data2[(line_num - 1) * line_len : (line_num) * line_len]
-        line_slice = data[line_num * line_len : (line_num + 1) * line_len]
-        # Let the delayed signal contribute 1/3.
-        # Could probably make the filtering configurable later.
-        data[line_num * line_len : (line_num + 1) * line_len] = (
-            (line_slice * 2) - advanced1h - delayed1h
-        ) / 4
-    return data
 
 
 @jitclass({
@@ -1095,36 +1042,6 @@ def burst_deemphasis(chroma, lineoffset, linesout, outwidth, burstarea):
         chroma[linestart + burstarea[1] + 4 : lineend] *= 2
 
     return chroma
-
-
-@njit(cache=True, nogil=True, fastmath=False)
-def shift_chroma_and_remove_dc(out_chroma, move):
-    n = len(out_chroma)
-    move %= n
-    
-    mean_acc = 0
-
-    # save wrapped values
-    tmp = np.empty(move, dtype=out_chroma.dtype)
-
-    for i in range(move):
-        tmp[i] = out_chroma[n - move + i]
-
-    # single pass shift
-    for i in range(n - move - 1, -1, -1):
-        mean_acc += out_chroma[i]
-        out_chroma[i + move] = out_chroma[i]
-
-    # small wrap-around copy
-    for i in range(move):
-        mean_acc += tmp[i]
-        out_chroma[i] = tmp[i]
-
-    mean_acc /= n
-
-    # crude DC offset removal
-    for i in range(n):
-        out_chroma[i] -= mean_acc
 
 
 def chroma_block_filter(data, fft_gain, blocklen, move):
