@@ -12,6 +12,11 @@ from numba.experimental import jitclass
 from functools import cache
 
 
+from vhsdecode._chroma import (
+    burst_deemphasis,
+    upconvert_chroma,
+    upconvert_chroma_phase_comp,
+)
 from vhsdecode._native import (
     chroma_to_u16,
     comb_c_ntsc,
@@ -917,131 +922,6 @@ def get_phase_rotation_sequence(
     odd_burst_phase_avg = np.degrees(np.arctan2(odd_Q_total, odd_I_total)) % 360
 
     return chroma_rotation_index, phase_sequence, burst_detected_line, burst_magnitude_avg, burst_phase_avg, even_burst_phase_avg, odd_burst_phase_avg
-
-
-@njit(cache=False, nogil=True, fastmath=False)
-def upconvert_chroma(
-    chroma,
-    uphet,
-    lineoffset,
-    outwidth,
-    phase_rotation_sequence,
-    chroma_heterodyne,
-):
-    for burst in phase_rotation_sequence:
-        # The burst lock runs before PAL fields get their lineoffset, so the
-        # sequence starts with entries for lines above the first output line.
-        # Those would index backwards from the end of the field.
-        if burst.line_number < lineoffset:
-            continue
-
-        linestart = (burst.line_number - lineoffset) * outwidth
-        lineend = linestart + outwidth
-
-        heterodyne = chroma_heterodyne[burst.phase_rotation][linestart:lineend]
-        c = chroma[linestart:lineend]
-        if burst.phase_correction != 0.0:
-            # the next heterodyne phase is 90 degrees further, mix both for the fractional step
-            quadrature = chroma_heterodyne[(burst.phase_rotation + 1) % 4][linestart:lineend]
-            uphet[linestart:lineend] = c * (
-                heterodyne * math.cos(burst.phase_correction)
-                + quadrature * math.sin(burst.phase_correction)
-            )
-        else:
-            uphet[linestart:lineend] = c * heterodyne
-
-
-@njit(nogil=True, cache=False, fastmath=False)
-def upconvert_chroma_phase_comp(
-    chroma,
-    lineoffset,
-    outwidth,
-    phase_rotation_sequence,
-    color_under_carrier_fs,
-    fsc,
-    target_phase_even,
-    target_phase_odd
-):
-    deg2rad_scale = np.pi / 180.0
-    pi_over_two = np.pi / 2.0
-
-    # Initial nominal reference coefficient
-    het_hz_nominal = color_under_carrier_fs
-    het_coefficient = pi_over_two * (1.0 + het_hz_nominal / fsc)
-
-    target_phase_even_rad = target_phase_even * deg2rad_scale
-    target_phase_odd_rad = target_phase_odd * deg2rad_scale
-    num_bursts = len(phase_rotation_sequence)
-
-    coeff_step_factor = pi_over_two / (fsc * outwidth)
-
-    # Pre-generate a local pixel coordinate array to help Numba vectorize
-    # Computing on a local range [0, outwidth) helps the compiler reason about alignment
-    local_idx = np.arange(outwidth, dtype=np.float64)
-
-    for idx in range(num_bursts):
-        current_burst = phase_rotation_sequence[idx]
-
-        # Entries for lines above the first output line would index backwards
-        # from the end of the field (see upconvert_chroma).
-        if current_burst.line_number < lineoffset:
-            continue
-
-        # Solve for current line's active het_hz
-        k_current = current_burst.frequency / fsc
-        het_hz_current = k_current * color_under_carrier_fs
-
-        # Solve for next line's active het_hz
-        if idx < num_bursts - 1:
-            next_burst = phase_rotation_sequence[idx + 1]
-            k_next = next_burst.frequency / fsc
-            het_hz_next = k_next * color_under_carrier_fs
-        else:
-            het_hz_next = het_hz_current
-
-        linestart = (current_burst.line_number - lineoffset) * outwidth
-        lineend = linestart + outwidth
-
-        # Determine target phase
-        if current_burst.line_number % 2 != 0:
-            target_phase_rad = target_phase_odd_rad
-        else:
-            target_phase_rad = target_phase_even_rad
-
-        # Initial starting phase
-        theta_0 = het_coefficient * linestart + (
-            current_burst.phase_rotation * pi_over_two
-            + target_phase_rad 
-            + current_burst.phase_deg * deg2rad_scale
-        )
-
-        # Coefficient step parameters
-        alpha = pi_over_two * (1.0 + het_hz_current / fsc)
-        delta_coeff = (het_hz_next - het_hz_current) * coeff_step_factor
-        beta = 0.5 * delta_coeff
-        dc_val = current_burst.dc
-
-        # Slice target and source arrays to provide direct contiguous memory views
-        chroma_slice = chroma[linestart:lineend]
-
-        # No outer dependencies so LLVM can vectorize
-        for k in range(outwidth):
-            # Compute closed-form phase directly (no dependency on previous k)
-            theta_k = theta_0 + alpha * local_idx[k] + beta * (local_idx[k] * local_idx[k])
-            
-            # Vectorized trigonometric and arithmetic execution
-            chroma_slice[k] = chroma_slice[k] * -np.cos(theta_k) - dc_val
-
-
-@njit(cache=True, nogil=True)
-def burst_deemphasis(chroma, lineoffset, linesout, outwidth, burstarea):
-    for line in range(lineoffset, linesout + lineoffset):
-        linestart = (line - lineoffset) * outwidth
-        lineend = linestart + outwidth
-
-        chroma[linestart + burstarea[1] + 4 : lineend] *= 2
-
-    return chroma
 
 
 def chroma_block_filter(data, fft_gain, blocklen, move):

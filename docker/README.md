@@ -55,7 +55,7 @@ Use a volume with at least 10 GiB free for real video output. For Hi-Fi add
   GNU Radio and Intel extras are outside this image.
 - Rust and Cython build the original decoder only. The Cargo manifests under
   [reference](reference) are copied from the baseline to fetch its locked crates.
-  The candidate builds three C++17 extensions using pybind11. Python still drives
+  The candidate builds four C++17 extensions using pybind11. Python still drives
   the CLI, field processing, parts of chroma and audio processing, and the GUI.
   Some operations still call NumPy, Numba and SciPy.
 - Both source archives use the same build version `0.0.0` because version

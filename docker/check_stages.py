@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from numba.typed import List
 from scipy.signal import butter
 
 import vhsd_rust as rust
@@ -22,6 +23,7 @@ def candidate(name):
 
 
 cpp = candidate("_native")
+cpp_chroma = candidate("_chroma")
 cpp_sync = candidate("sync")
 cpp_filter = candidate("linear_filter")
 
@@ -59,7 +61,38 @@ def check_lines():
             raise AssertionError("last pulse differs")
 
 
+def check_chroma():
+    rng = np.random.default_rng(42)
+    width, lines = 910, 263
+    n = width * lines
+    fsc = 315e6 / 88
+    waves = rng.standard_normal((4, n)).astype(np.float32)
+    sequence = List()
+    for i in range(lines):
+        burst = chroma.BurstInfo(i + 1, 0, 60, 30, rng.uniform(-180, 180),
+                                 1., 1., rng.normal(), fsc + rng.normal() * 1e3, 0., 0.)
+        burst.phase_rotation = i % 4
+        burst.phase_correction = 0. if i % 3 else rng.normal()
+        sequence.append(burst)
+    for dtype in (np.float32, np.float64):
+        signal = rng.standard_normal(n).astype(dtype)
+        args = 3, lines, width, (70, 130)
+        same("burst deemphasis", chroma.burst_deemphasis(signal.copy(), *args),
+             cpp_chroma.burst_deemphasis(signal.copy(), *args))
+        a, b = np.zeros(n, np.float32), np.zeros(n, np.float32)
+        args = 3, width, sequence, waves
+        chroma.upconvert_chroma(signal, a, *args)
+        cpp_chroma.upconvert_chroma(signal, b, *args)
+        same("heterodyne", a, b)
+        a, b = signal.copy(), signal.copy()
+        args = 1, width, sequence, 629370., fsc, 90., 270.
+        chroma.upconvert_chroma_phase_comp(a, *args)
+        cpp_chroma.upconvert_chroma_phase_comp(b, *args)
+        same("phase compensation", a, b)
+
+
 def check_stages():
+    check_chroma()
     check_lines()
     rng = np.random.default_rng(1347)
     args = *butter(3, .15), 17734475.6
@@ -98,6 +131,12 @@ def check_stages():
         for func in (chroma.comb_c_ntsc, chroma.comb_c_pal):
             same(func.__name__, func(data.copy(), 455), getattr(cpp, func.__name__)(data.copy(), 455))
         same("chroma", chroma.chroma_to_u16(data), cpp.chroma_to_u16(data))
+        # Exercise SIMD remainders and real field lengths. NTSC with
+        # --cafc can produce values below -32768 in the last two samples.
+        for n in (*range(1, 33), 910 * 263, 1135 * 313):
+            values = np.resize(np.array([-40000., 88000., -32767.5], dtype=dtype), n)
+            same(f"chroma tail {dtype} {n}", chroma.chroma_to_u16(values),
+                 cpp.chroma_to_u16(values))
         args = data + 4e6, 4135792.3, 7142.85714, 256, -40., 457.33
         same("luma", hz_to_output_array(*args), cpp.hz_to_output_array(*args))
         args = data[::2], 0, len(data) // 2, -2000., 1.4, 8

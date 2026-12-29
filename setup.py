@@ -33,6 +33,7 @@ setup(
     scripts=["ld-cut", "scripts/cx-expander", "decode.py"],
     ext_modules=[
         extension("_native", "bindings", ["angles", "demod", "filter", "resample", "sync", "video"]),
+        extension("_chroma", "chroma"),
         extension("sync", "lines", ["lines", "refine"]),
         extension("linear_filter", "linear_filter"),
     ],

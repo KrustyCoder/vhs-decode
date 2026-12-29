@@ -107,13 +107,24 @@ void video_functions(py::module_& m) {
         auto* y = out.mutable_data();
         {
             py::gil_scoped_release release;
-            for (Index i = 0; i < x.shape(0); ++i) {
-                // Numba's float32 unsigned conversion yields 0xffff for
-                // negative integers. The float64 path wraps modulo 65536.
+            // Out-of-range float-to-uint16 conversions in the pinned Numba
+            // build differ between vector blocks and the final scalar samples.
+            // Emulate them explicitly, avoiding undefined C++ narrowing.
+            const Index n = x.shape(0);
+            const Index float_end = n - n % 8;
+            const Index double_end = n - n % 16;
+            const Index short_end = n - n % 4;
+            for (Index i = 0; i < n; ++i) {
                 const double value = x(i) + 32767.;
-                if (sizeof(T) == sizeof(float) && value <= -1) y[i] = 65535;
-                else if (value >= 0 && value < 65536) y[i] = static_cast<std::uint16_t>(value);
-                else y[i] = std::isfinite(value) ? static_cast<int>(std::fmod(value, 65536.)) : 0;
+                if (value >= 0 && value < 65536) {
+                    y[i] = static_cast<std::uint16_t>(value);
+                } else if (sizeof(T) == sizeof(float) && i < float_end && value <= -1) {
+                    y[i] = 65535;
+                } else if (sizeof(T) == sizeof(double) && i >= double_end && i < short_end) {
+                    y[i] = value >= 65536 ? 65535 : 0;
+                } else {
+                    y[i] = std::isfinite(value) ? static_cast<int>(std::fmod(value, 65536.)) : 0;
+                }
             }
         }
         return out;
