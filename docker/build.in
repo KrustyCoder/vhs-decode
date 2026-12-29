@@ -1,3 +1,5 @@
+# Includes the original decoder build requirements for offline parity testing.
+Cython
 setuptools>=77
 setuptools-rust
 setuptools_scm>=6.2

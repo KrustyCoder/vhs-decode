@@ -8,20 +8,37 @@ done
 
 PYTHONPATH="$PWD/reference" python candidate/docker/check_stages.py
 
+decode() {
+    local tree=$1 name=$2
+    if [[ $name == hifi_pal ]]; then
+        python "$tree/hifi-decode" --pal -f 10 --threads 1 --overwrite \
+            reference/tests/hifi_fixtures/VHS_PAL_HiFi_FM_RF_8-bit_10msps_5sec.flac "output/$name.flac"
+        test -s "output/$name.flac"
+    else
+        local input=${MUT_BASE[$name]:-$name}
+        local -a flags
+        read -ra flags <<< "${FLAGS[$input]} ${MUT_FLAGS[$name]:-}"
+        python "$tree/vhs-decode" --no_resample --threads 3 --system "${SYS[$input]}" \
+            --tf "${TF[$input]}" -f "${FREQ[$input]}" "${flags[@]}" "/data/$input.flac" "output/$name"
+        test -s "output/$name.tbc"
+        test -s "output/$name.tbc.json"
+    fi
+}
+
 if (( $# == 0 )); then
-    set -- "${BASIC_TESTS[@]}" "${MUTATION_TESTS[@]}"
+    set -- "${BASIC_TESTS[@]}" "${MUTATION_TESTS[@]}" hifi_pal
 fi
 for name in "$@"; do
-    input=${MUT_BASE[$name]:-$name}
-    read -ra flags <<< "${FLAGS[$input]} ${MUT_FLAGS[$name]:-}"
-    args=(--no_resample --threads 3 --system "${SYS[$input]}" --tf "${TF[$input]}" -f "${FREQ[$input]}" "${flags[@]}")
+    if [[ $name != hifi_pal && ! -v SYS[$name] && ! -v MUT_BASE[$name] ]]; then
+        echo "Unknown parity case: $name" >&2
+        exit 1
+    fi
     for tree in reference candidate; do
+        echo "Decoding $name with $tree" >&2
         mkdir output
-        python "$tree/vhs-decode" "${args[@]}" "/data/$input.flac" "output/$name"
+        decode "$tree" "$name"
         (
             cd output
-            test -s "$name.tbc"
-            test -s "$name.tbc.json"
             for file in *; do
                 # Logs include wall clock timestamps and measured frame rates.
                 [[ "$file" == "$name.log" ]] && continue

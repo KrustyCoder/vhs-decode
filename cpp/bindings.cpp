@@ -61,6 +61,17 @@ Array<double> replace(Array<double> signal, const Array<double>& alternative,
 template<class T>
 void video_functions(py::module_& m) {
     using Signal = py::array_t<T, 0>;
+    m.def("smooth_spikes", [](Signal data, double limit) {
+        auto x = data.template mutable_unchecked<1>();
+        {
+            py::gil_scoped_release release;
+            // Each replacement uses the already filtered left neighbour.
+            for (Index i = 1; i + 1 < x.shape(0); ++i)
+                if (x(i) > limit) x(i) = (x(i - 1) + x(i + 1)) / 2;
+        }
+        return data;
+    }, "demod"_a.noconvert(), "max_value"_a);
+
     m.def("shift_chroma_and_remove_dc", [](Signal data, Index move) {
         auto x = data.template mutable_unchecked<1>();
         py::gil_scoped_release release;

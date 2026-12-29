@@ -12,6 +12,6 @@ echo "Comparing $reference and $candidate with fixtures $data"
 {
     git archive --prefix=reference/ "$reference"
     git archive --prefix=candidate/ "$candidate"
-} | docker run --rm -i --network none --tmpfs /work:size=12g,exec -w /work \
+} | docker run --rm -i --network none --shm-size=512m --tmpfs /work:size=12g,exec -w /work \
     -v "$PWD/tests/data:/data:ro" "${VHS_BASE_IMAGE:-vhs:base}" \
     bash -ec 'tar --ignore-zeros -xf -; exec bash candidate/docker/compare.sh "$@"' -- "$@"

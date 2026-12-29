@@ -1,4 +1,3 @@
-include vhsdecode/*.pyx
 recursive-include cpp *.hpp *.cpp
 build/versionfile.txt
 exclude CMake*

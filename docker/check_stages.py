@@ -1,20 +1,29 @@
 """Run inside the parity container with only the original tree on PYTHONPATH."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from scipy.signal import butter
 
 import vhsd_rust as rust
 from lddecode.utils import hz_to_output_array, scale_field
-from vhsdecode import chroma, demod, doc
+from vhsdecode import chroma, demod, doc, linear_filter, sync
 from vhsdecode.field import FieldShared
 
-# Import the candidate extension independently of the reference Python package.
-(extension,) = Path("candidate/vhsdecode").glob("_native*.so")
-spec = spec_from_file_location("_native", extension)
-cpp = module_from_spec(spec)
-spec.loader.exec_module(cpp)
+
+def candidate(name):
+    """Load the compiled candidate without replacing reference Python imports."""
+    (extension,) = Path("candidate/vhsdecode").glob(f"{name}*.so")
+    spec = spec_from_file_location(f"candidate.{name}", extension)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+cpp = candidate("_native")
+cpp_sync = candidate("sync")
+cpp_filter = candidate("linear_filter")
 
 
 def same(name, expected, actual):
@@ -23,8 +32,45 @@ def same(name, expected, actual):
         raise AssertionError(f"{name} produced different bytes")
 
 
+def check_lines():
+    # A vertical interval followed by regular pulses with jitter and a missing line.
+    for ntsc, lines, count in [(True, (263, 262), 6), (False, (313, 312), 5)]:
+        def pulse(kind, position):
+            return kind, SimpleNamespace(start=position, len=8), True
+
+        pulses = [pulse(0, 100)]
+        offset = 200 if ntsc else 150
+        pulses.extend(pulse(1 + i // count, offset + 50 * i) for i in range(3 * count))
+        first = offset + 150 * count
+        pulses.extend(pulse(0, first + i * 100 + i % 3) for i in range(250) if i != 63)
+        for previous in (-1, 0, 1):
+            args = pulses, 100., ntsc, lines, count, previous, 0., -1., 0., 75, -1., -1, 0
+            expected = sync.get_first_hsync_loc(*args)
+            actual = cpp_sync.get_first_hsync_loc(*args)
+            if actual[:-1] != expected[:-1]:
+                raise AssertionError(f"field sync differs: {actual} vs {expected}")
+            same("field boundaries", np.asarray(expected[-1]), np.asarray(actual[-1]))
+        args = pulses, first, 10, 100., .2, 255, 1.5
+        a, b, last = sync.valid_pulses_to_linelocs(*args)
+        x, y, new_last = cpp_sync.valid_pulses_to_linelocs(*args)
+        same("line starts", np.asarray(a), x)
+        same("line flags", np.asarray(b), y)
+        if last != new_last:
+            raise AssertionError("last pulse differs")
+
+
 def check_stages():
+    check_lines()
     rng = np.random.default_rng(1347)
+    args = *butter(3, .15), 17734475.6
+    ref = linear_filter.FiltersClass(*args)
+    port = cpp_filter.FiltersClass(*args)
+    if ref.rate() != port.rate():
+        raise AssertionError("sample rate differs")
+    for block in np.array_split(np.linspace(-1., 1., 2048), 3):
+        same("streaming filter", ref.lfilt(block), port.lfilt(block))
+        same("zero-phase filter", ref.filtfilt(block), port.filtfilt(block))
+
     samples = np.load("/data/hilbert_data.npz")["data"]
     for n in (1, 8, 9, 17, len(samples)):
         args = samples[:n], 40e6
@@ -42,6 +88,8 @@ def check_stages():
             same(function, getattr(rust, function)(*args), getattr(cpp, function)(*args))
 
         data = rng.standard_normal(32768).astype(dtype) * 12000
+        same("smooth spikes", demod.smooth_spikes(data.copy(), 1e4),
+             cpp.smooth_spikes(data.copy(), 1e4))
         for move in (-7, 0, 4):
             x, y = data.copy(), data.copy()
             chroma.shift_chroma_and_remove_dc(x, move)

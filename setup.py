@@ -1,101 +1,39 @@
 #!/usr/bin/env python3
+import sys
 
-from setuptools import setup
 from pybind11.setup_helpers import Pybind11Extension
-import glob
-import shutil
-import os
-import distutils.ccompiler
-from distutils.extension import Extension
-from Cython.Build import cythonize
+from setuptools import setup
 
-# Uncomment to view C code generated from Cython files
-# import Cython.Compiler.Options
-# Cython.Compiler.Options.annotate = True
 
-import numpy
+def extension(name, source, headers=()):
+    # Reassociation or implicit FMA can change the last bit of a TBC sample.
+    flags = ["/fp:strict"] if sys.platform == "win32" else [
+        "-O3", "-fno-fast-math", "-ffp-contract=off"
+    ]
+    return Pybind11Extension(
+        f"vhsdecode.{name}",
+        [f"cpp/{source}.cpp"],
+        cxx_std=17,
+        depends=[f"cpp/{header}.hpp" for header in headers],
+        extra_compile_args=flags,
+    )
 
-compiler = distutils.ccompiler.new_compiler()
-
-if compiler.compiler_type == "unix":
-    if shutil.which("clang"):
-        os.environ["CC"] = "clang"
-        os.environ["CXX"] = "clang++"
-
-    extra_compile_args=["-O3", "-flto"]
-    extra_link_args=["-O3", "-flto"]
-else:
-    extra_compile_args=[]
-    extra_link_args=[]
 
 setup(
-    # name='ld-decode',
-    # version='7',
-    # description='Software defined LaserDisc decoder',
-    # url='https://github.com/happycube/ld-decode',
-    # keywords=['video', 'LaserDisc'],
-    # classifiers=[
-    #    'Environment :: Console',
-    #    'Environment :: X11 Applications :: Qt',
-    #    'License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)',
-    #    'Programming Language :: C++',
-    #    'Programming Language :: Python :: 3',
-    #    'Topic :: Multimedia :: Video :: Capture',
-    # ],
-    setup_requires=["cython"],
     py_modules=["vhsd_rust"],
     packages=[
         "lddecode",
         "vhsdecode",
-        "vhsdecode/addons",
-        "vhsdecode/format_defs",
+        "vhsdecode.addons",
+        "vhsdecode.format_defs",
         "cvbsdecode",
-        "vhsdecode/hifi",
+        "vhsdecode.hifi",
         "filter_tune",
     ],
-    # TODO: should be done in pyproject.toml but did not find any way
-    # of including without making them modules.
-    scripts=[
-        "ld-cut",
-        "scripts/cx-expander",
-        "decode.py",
-    ],
-    # scripts=[
-    #    'cx-expander',
-    #    'ld-cut',
-    #    'ld-decode',
-    #    'scripts/ld-compress',
-    #    'vhs-decode',
-    #    'cvbs-decode',
-    #    'hifi-decode',
-    # ],
+    scripts=["ld-cut", "scripts/cx-expander", "decode.py"],
     ext_modules=[
-        Pybind11Extension(
-            "vhsdecode._native",
-            ["cpp/bindings.cpp"],
-            cxx_std=17,
-            depends=sorted(glob.glob("cpp/*.hpp")),
-            extra_compile_args=["/fp:strict"] if compiler.compiler_type == "msvc"
-                               else ["-O3", "-fno-fast-math", "-ffp-contract=off"],
-        )
-    ] + cythonize([
-        Extension(
-            "vhsdecode.sync",
-            ["vhsdecode/sync.pyx"],
-            extra_compile_args=extra_compile_args,
-            extra_link_args=extra_link_args
-        ),
-        Extension(
-            "vhsdecode.linear_filter",
-            ["vhsdecode/linear_filter.pyx"],
-            extra_compile_args=extra_compile_args,
-            extra_link_args=extra_link_args
-        )
-    ], compiler_directives={"language_level": 3}),
-    # Needed for using numpy in cython.
-    include_dirs=[numpy.get_include()],
-    # These are just the minimal runtime dependencies for the Python scripts --
-    # see the documentation for the full list of dependencies.
-    provides=["lddecode"],
-    requires=["matplotlib", "numba", "numpy", "scipy", "Cython"],
+        extension("_native", "bindings", ["angles", "demod", "filter", "resample", "sync", "video"]),
+        extension("sync", "lines", ["lines", "refine"]),
+        extension("linear_filter", "linear_filter"),
+    ],
 )

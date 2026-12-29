@@ -64,12 +64,10 @@
             pybind11
             setuptools-scm
             wheel
-            cython
           ];
           
           propagatedBuildInputs = with pythonPackages; [
             av
-            cython
             matplotlib
             noisereduce
             numba
