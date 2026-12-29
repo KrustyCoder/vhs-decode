@@ -26,6 +26,14 @@ JSON metadata and Hi-Fi FLAC. The decoder's timing log is excluded.
 ./docker/parity.sh
 ```
 
+Standard output contains only matching SHA-256 entries. Diagnostics and diffs
+go to standard error. Check the exit code before using the manifest, since an
+interrupted or failed run can leave a partial file.
+
+```bash
+./docker/parity.sh vhs_ntsc vhs_pal > hashes.tmp && mv hashes.tmp hashes.sha256
+```
+
 The [case registry](../tests/integration/cases.sh) also drives the existing video
 integration suite. To use a differently tagged base set `VHS_BASE_IMAGE`.
 The runner gives the working directory a 12 GiB tmpfs limit because the video

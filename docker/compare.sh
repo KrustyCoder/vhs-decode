@@ -3,10 +3,10 @@
 set -euo pipefail
 source candidate/tests/integration/cases.sh
 for tree in reference candidate; do
-    (cd "$tree" && python setup.py build_ext --inplace)
+    (cd "$tree" && python setup.py build_ext --inplace) >&2
 done
 
-PYTHONPATH="$PWD/reference" python candidate/docker/check_stages.py
+PYTHONPATH="$PWD/reference" python candidate/docker/check_stages.py >&2
 
 decode() {
     local tree=$1 name=$2
@@ -36,7 +36,7 @@ for name in "$@"; do
     for tree in reference candidate; do
         echo "Decoding $name with $tree" >&2
         mkdir output
-        decode "$tree" "$name"
+        decode "$tree" "$name" >&2
         (
             cd output
             for file in *; do
@@ -48,6 +48,6 @@ for name in "$@"; do
         ) > "$tree.sha256"
         rm -r output
     done
-    diff -u reference.sha256 candidate.sha256
+    diff -u reference.sha256 candidate.sha256 >&2
     cat candidate.sha256
 done
