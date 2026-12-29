@@ -13,8 +13,9 @@ RUN --mount=type=bind,source=docker,target=/deps \
     rm /etc/apt/sources.list.d/debian.sources; \
     apt-get -o Acquire::https::CaInfo="$ca" update; \
     apt-get -o Acquire::https::CaInfo="$ca" install -y --no-install-recommends \
-        python3-venv python3-dev g++ ffmpeg libportaudio2; \
+        python3-venv python3-dev g++ make libogg-dev ffmpeg libportaudio2; \
     rm -rf /var/lib/apt/lists/*; \
+    SSL_CERT_FILE="$ca" sh /deps/build-flac.sh; \
     python3 -m venv /opt/venv; \
     pip install --no-cache-dir --require-hashes --only-binary=:all: -r /deps/requirements.lock; \
     mkdir -p /tmp/ref/src; cp /deps/reference/Cargo.* /tmp/ref/; \

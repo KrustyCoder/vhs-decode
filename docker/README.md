@@ -19,6 +19,9 @@ fails the run. The manifests include luma, chroma where present, unmodified
 JSON metadata and Hi-Fi FLAC. The decoder's timing log is excluded.
 
 ```bash
+# Run pytest on the candidate, including the compression and Hi-Fi tests
+./docker/parity.sh --unit
+
 # A video mode, two flag variations and the PAL Hi-Fi fixture
 ./docker/parity.sh hi8_ntsc _export_raw_tbc _y_comb hifi_pal
 
@@ -57,7 +60,8 @@ Use a volume with at least 10 GiB free for real video output. For Hi-Fi add
 ## What is pinned
 
 - The Docker base uses a content digest. Debian packages come from a dated
-  Bookworm snapshot. The build downloads binary Python dependencies from
+  Bookworm snapshot. The build verifies the FLAC 1.5.0 source archive by
+  SHA-256 for the compression tests. It downloads binary Python dependencies from
   [requirements.lock](requirements.lock) with mandatory hashes. The lock includes
   build tools, the default CLI dependencies and test dependencies. Optional GUI,
   GNU Radio and Intel extras are outside this image.

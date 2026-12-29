@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Inside the locked base image, with both revisions extracted under $PWD.
 set -euo pipefail
+if [[ ${1:-} == --unit ]]; then
+    cd candidate
+    python setup.py build_ext --inplace
+    mkdir -p tests/data
+    ln -s /data/* tests/data/
+    exec python -m pytest -q -rs tests
+fi
+
 source candidate/tests/integration/cases.sh
 for tree in reference candidate; do
     (cd "$tree" && python setup.py build_ext --inplace) >&2
