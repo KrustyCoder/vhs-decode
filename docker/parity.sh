@@ -12,10 +12,24 @@ if [[ $(git -C tests/data rev-parse HEAD) != "$data" ]] || ! git -C tests/data d
     echo "Expected clean RF fixtures at $data. Run git submodule update --init tests/data" >&2
     exit 1
 fi
+image=vhs:base
+gpu=()
+if [[ ${VHS_VULKAN:-0} == 1 ]]; then
+    image=vhs:vulkan-base
+    gpu+=(-e VHS_BUILD_VULKAN=1 -e "VHS_VULKAN_DEVICE=${VHS_VULKAN_DEVICE:-}")
+    if [[ ${VHS_VULKAN_DEVICE:-} != llvmpipe ]]; then
+        node=${VHS_RENDER_NODE:-/dev/dri/renderD128}
+        [[ -c $node && $node =~ ^/dev/dri/renderD[0-9]+$ ]] || {
+            echo "Set VHS_RENDER_NODE to a Linux DRM render device or VHS_VULKAN_DEVICE=llvmpipe" >&2
+            exit 1
+        }
+        gpu+=(--device "$node")
+    fi
+fi
 echo "Comparing $reference and $candidate with fixtures $data" >&2
 {
     git archive --prefix=reference/ "$reference"
     git archive --prefix=candidate/ "$candidate"
 } | docker run --rm -i --network none --shm-size=512m --tmpfs /work:size=12g,exec -w /work \
-    -v "$PWD/tests/data:/data:ro" "${VHS_BASE_IMAGE:-vhs:base}" \
+    "${gpu[@]}" -v "$PWD/tests/data:/data:ro" "${VHS_BASE_IMAGE:-$image}" \
     bash -ec 'tar --ignore-zeros -xf -; exec bash candidate/docker/compare.sh "$@"' -- "$@"

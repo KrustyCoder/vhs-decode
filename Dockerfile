@@ -22,6 +22,25 @@ RUN --mount=type=bind,source=docker,target=/deps \
     cd /tmp/ref; touch src/lib.rs; cargo fetch --locked
 
 ENV CARGO_NET_OFFLINE=true PIP_NO_INDEX=1
+# Opt-in Linux Vulkan build. Use a newer RADV for Strix Halo than Bookworm
+# ships by default, from the same Debian snapshot as the CPU image.
+FROM base AS vulkan-base
+RUN --mount=type=secret,id=ca,mode=0444,target=/run/secrets/ca \
+    set -eu; \
+    ca=/etc/ssl/certs/ca-certificates.crt; \
+    if [ -f /run/secrets/ca ]; then ca=/run/secrets/ca; fi; \
+    echo 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20260201T000000Z/ bookworm-backports main' > /etc/apt/sources.list.d/backports.list; \
+    apt-get -o Acquire::https::CaInfo="$ca" update; \
+    apt-get -o Acquire::https::CaInfo="$ca" install -y --no-install-recommends \
+        libvulkan-dev glslang-tools vulkan-tools vulkan-validationlayers mesa-vulkan-drivers/bookworm-backports; \
+    rm -rf /var/lib/apt/lists/*
+ENV VHS_BUILD_VULKAN=1
+
+FROM vulkan-base AS vulkan
+RUN --network=none --mount=type=bind,target=/src,rw \
+    pip install --no-cache-dir --no-build-isolation --no-deps /src && pip check
+ENTRYPOINT ["vhs-decode", "--vulkan"]
+
 FROM base AS decoder
 RUN --network=none --mount=type=bind,target=/src,rw \
     pip install --no-cache-dir --no-build-isolation --no-deps /src && pip check

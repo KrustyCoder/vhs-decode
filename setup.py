@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+import os
+import subprocess
 import sys
+from pathlib import Path
 
-from pybind11.setup_helpers import Pybind11Extension
+from pybind11.setup_helpers import Pybind11Extension, build_ext
 from setuptools import setup
 
 
@@ -19,7 +22,30 @@ def extension(name, source, headers=()):
     )
 
 
+class BuildExt(build_ext):
+    def build_extension(self, ext):
+        if ext.name == "vhsdecode._vulkan":
+            generated = Path(self.build_temp).resolve() / "shaders"
+            generated.mkdir(parents=True, exist_ok=True)
+            subprocess.run([
+                "glslangValidator", "-V", "--target-env", "vulkan1.1",
+                "--vn", "vhs_sinc", "-o", str(generated / "resample_spv.hpp"),
+                "cpp/vulkan/resample.comp",
+            ], check=True)
+            ext.include_dirs.append(str(generated))
+        super().build_extension(ext)
+
+
+optional = []
+if os.environ.get("VHS_BUILD_VULKAN") == "1":
+    vulkan = extension("_vulkan", "vulkan/resampler", ["vulkan/compute", "resample"])
+    vulkan.depends.append("cpp/vulkan/resample.comp")
+    vulkan.libraries.append("vulkan")
+    optional.append(vulkan)
+
+
 setup(
+    cmdclass={"build_ext": BuildExt},
     py_modules=["vhsd_rust"],
     packages=[
         "lddecode",
@@ -38,5 +64,6 @@ setup(
         extension("_audio_pipeline", "audio_pipeline"),
         extension("sync", "lines", ["lines", "refine"]),
         extension("linear_filter", "linear_filter"),
+        *optional,
     ],
 )

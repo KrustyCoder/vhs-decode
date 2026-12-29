@@ -25,8 +25,15 @@ decode() {
     else
         local input=${MUT_BASE[$name]:-$name}
         local -a flags
+        local -a gpu=()
+        if [[ $tree == candidate && ${VHS_BUILD_VULKAN:-0} == 1 ]]; then
+            gpu+=(--vulkan-verify)
+            if [[ -n ${VHS_VULKAN_DEVICE:-} ]]; then
+                gpu+=(--vulkan-device "$VHS_VULKAN_DEVICE")
+            fi
+        fi
         read -ra flags <<< "${FLAGS[$input]} ${MUT_FLAGS[$name]:-}"
-        python "$tree/vhs-decode" --no_resample --threads 3 --system "${SYS[$input]}" \
+        python "$tree/vhs-decode" "${gpu[@]}" --no_resample --threads 3 --system "${SYS[$input]}" \
             --tf "${TF[$input]}" -f "${FREQ[$input]}" "${flags[@]}" "/data/$input.flac" "output/$name"
         test -s "output/$name.tbc"
         test -s "output/$name.tbc.json"

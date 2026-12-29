@@ -18,6 +18,9 @@ runs:
       run: |
         sudo apt update
         sudo apt install -y --no-install-recommends libportaudio2
+        if [[ ${VHS_BUILD_VULKAN:-0} == 1 ]]; then
+          sudo apt install -y --no-install-recommends libvulkan-dev glslang-tools mesa-vulkan-drivers
+        fi
 
     - name: Install package with test dependencies
       shell: bash

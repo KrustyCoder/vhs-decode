@@ -1,0 +1,43 @@
+#version 450
+
+// Two wave32 subgroups per workgroup on RDNA. Keep neighboring output
+// pixels together so their overlapping 16-sample windows share cache lines.
+layout(local_size_x = 64) in;
+struct Sample {
+    uint whole;
+    uint phase;
+    double gain;
+};
+
+layout(std430, binding = 0) readonly buffer Input { float signal[]; };
+layout(std430, binding = 1) readonly buffer Table { vec4 weights[]; };
+layout(std430, binding = 2) readonly buffer Samples { Sample samples[]; };
+layout(std430, binding = 3) writeonly buffer Output { float result[]; };
+layout(push_constant) uniform Params { uint count; uint length; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= count) return;
+    Sample s = samples[i];
+
+    // Wrap negative indices as in the CPU decoder. The host checks the
+    // positive edge before dispatch. Unaligned signal windows are common.
+    precise double t[16];
+    for (uint j = 0; j < 4; ++j) {
+        uint k = j * 4;
+        vec4 x;
+        for (uint a = 0; a < 4; ++a) {
+            uint p = s.whole + k + a;
+            x[a] = signal[(p < 7 ? length + p : p) - 7];
+        }
+        // Round the product to float before promoting to double. Reordering
+        // these additions or using fused operations changes the output file.
+        precise vec4 products = x * weights[s.phase * 4 + j];
+        for (uint a = 0; a < 4; ++a) t[k + a] = double(products[a]);
+    }
+    precise double sum = (t[0] + t[1]) + (t[2] + t[3]);
+    for (uint j = 4; j < 16; j += 3)
+        sum += (t[j] + t[j + 1]) + t[j + 2];
+    precise double value = s.gain * sum;
+    result[i] = float(value);
+}

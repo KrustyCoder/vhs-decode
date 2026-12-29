@@ -112,6 +112,20 @@ def main(args=None, use_gui=False):
         use_gui=use_gui,
     )
 
+    gpu = parser.add_argument_group("Vulkan time-base correction (experimental)")
+    gpu.add_argument(
+        "--vulkan", action="store_true",
+        help="Offload 16-tap time-base correction to Vulkan. Requires a Vulkan-enabled build.",
+    )
+    gpu.add_argument(
+        "--vulkan-device", metavar="NAME",
+        help="Select a Vulkan device by case-insensitive name substring. Enables Vulkan.",
+    )
+    gpu.add_argument(
+        "--vulkan-verify", action="store_true",
+        help="Enable Vulkan and check each resampled field against the CPU before writing.",
+    )
+
     parser.add_argument(
         "--tf",
         "--tape_format",
@@ -584,6 +598,18 @@ def main(args=None, use_gui=False):
                 print("\t", conflict)
             sys.exit(1)
 
+    field_resampler = None
+    if args.vulkan or args.vulkan_verify or args.vulkan_device is not None:
+        try:
+            from vhsdecode._vulkan import Resampler
+        except ImportError as exc:
+            parser.error(f"Vulkan unavailable ({exc}). Build with VHS_BUILD_VULKAN=1.")
+        try:
+            field_resampler = Resampler(args.vulkan_device or "", args.vulkan_verify)
+        except RuntimeError as exc:
+            parser.error(f"Vulkan initialization failed: {exc}")
+        print(f"Vulkan time-base correction on {field_resampler.device}", file=sys.stderr)
+
     system = select_system(args)
     sample_freq = select_sample_freq(args)
 
@@ -702,6 +728,7 @@ def main(args=None, use_gui=False):
                 rf_options=rf_options,
                 extra_options=extra_options,
                 field_order_action=args.field_order_action,
+                field_resampler=field_resampler,
             )
             try:
                 if args.start_fileloc != -1:
@@ -751,6 +778,7 @@ def main(args=None, use_gui=False):
         extra_options=extra_options,
         debug_plot=debug_plot,
         field_order_action=args.field_order_action,
+        field_resampler=field_resampler,
     )
 
     if check_debug():

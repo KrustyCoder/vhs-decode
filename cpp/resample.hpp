@@ -14,12 +14,13 @@ inline double median(std::vector<double>& values) {
     return (*mid + *std::max_element(values.begin(), mid)) / 2;
 }
 
-// Time-base correction with the decoder's 16-tap, 65536-phase sinc table.
-// Match the reference's float products and double reduction order.
-inline void resample(const float* data, std::size_t n, float* out, std::size_t count,
-                     const double* positions, const double* wow, std::size_t nwow,
-                     const float* lut, std::size_t offset, double smoothing,
-                     double threshold, double shift) {
+// Keep the median, sequential gain correction, sample validation and phase
+// rounding identical on both backends. Only the 16-tap convolution is parallel.
+template<class Emit>
+inline void prepare_samples(std::size_t n, std::size_t count,
+                            const double* positions, const double* wow, std::size_t nwow,
+                            std::size_t offset, double smoothing, double threshold,
+                            double shift, Emit emit) {
     if (!count) return;
     std::vector<double> scratch(wow, wow + nwow);
     const double center = median(scratch);
@@ -39,6 +40,17 @@ inline void resample(const float* data, std::size_t n, float* out, std::size_t c
         const auto whole = static_cast<std::size_t>(coord);
         if (whole + 8 >= n) throw std::out_of_range("sinc window exceeds input");
         const auto phase = static_cast<std::size_t>((double(coord) - whole) * 65536 + 0.5);
+        emit(i - offset, whole, phase, gain);
+    }
+}
+
+// Match the reference's float products and double reduction order.
+inline void resample(const float* data, std::size_t n, float* out, std::size_t count,
+                     const double* positions, const double* wow, std::size_t nwow,
+                     const float* lut, std::size_t offset, double smoothing,
+                     double threshold, double shift) {
+    prepare_samples(n, count, positions, wow, nwow, offset, smoothing, threshold, shift,
+                    [&](std::size_t i, std::size_t whole, std::size_t phase, double gain) {
         const float* weights = lut + 16 * phase;
         double taps[16];
         for (std::size_t t = 0; t < 16; ++t) {
@@ -49,7 +61,7 @@ inline void resample(const float* data, std::size_t n, float* out, std::size_t c
         double sum = (taps[0] + taps[1]) + (taps[2] + taps[3]);
         for (int j = 4; j < 16; j += 3)
             sum += (taps[j] + taps[j + 1]) + taps[j + 2];
-        out[i - offset] = gain * sum;
-    }
+        out[i] = gain * sum;
+    });
 }
 } // namespace vhs

@@ -1,5 +1,7 @@
 # Reproducible decode and SHA-256 comparison
 
+For the optional AMD Linux GPU backend, see [Vulkan time-base correction](VULKAN.md).
+
 Run these commands from the repository root with Docker BuildKit on Linux x86-64.
 Use a checkout containing the baseline commit `15e480ac00941d135f283fbfa1b98dd420097a74`.
 The comparison tests **committed HEAD**. Commit local changes before running it.

@@ -86,6 +86,7 @@ class VHSDecode(ldd.LDdecode):
         extra_options={},
         debug_plot=None,
         field_order_action="detect",
+        field_resampler=None,
     ):
 
         # monkey patch init with a dummy to prevent calling set_start_method twice on macos
@@ -146,6 +147,9 @@ class VHSDecode(ldd.LDdecode):
         # Store reference to ourself in the rf decoder - needed to access data location for track
         # phase, may want to do this in a better way later.
         self.rf.decoder = self
+        if field_resampler is not None:
+            self.rf.downscale_sinc_lut.setflags(write=False)
+            self.rf.scale_field = field_resampler.scale_field
         self.FieldClass = field_class_from_formats(system, tape_format)
 
         self.demodcache = DemodCacheTape(

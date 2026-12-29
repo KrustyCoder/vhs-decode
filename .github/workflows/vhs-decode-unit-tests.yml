@@ -8,6 +8,9 @@ jobs:
   vhs-decode-unit-tests:
     name: vhs-decode Unit Tests
     runs-on: ubuntu-latest
+    env:
+      VHS_BUILD_VULKAN: "1"
+      VHS_VULKAN_DEVICE: llvmpipe
     steps:
     - uses: actions/checkout@v5
       with:

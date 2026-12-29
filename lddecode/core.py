@@ -2842,7 +2842,8 @@ class Field:
 
         dsout = np.zeros((linesout * outwidth), dtype=np.float32)
         interpolated_pixel_locs, wowfactors = self.computewow_scaled()
-        scale_field(
+        resample = getattr(self.rf, "scale_field", scale_field)
+        resample(
             self.data["video"][channel].astype(np.float32, copy=False),
             dsout,
             interpolated_pixel_locs,
