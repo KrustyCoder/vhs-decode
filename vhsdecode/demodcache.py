@@ -1,12 +1,25 @@
-import time
-from lddecode.core import DemodCache
+from vhsdecode._pipeline import BlockCache
 from vhsdecode.addons.gnuradioZMQ import ZMQSend, ZMQReceive
 
 
-class DemodCacheTape(DemodCache):
-    def __init__(self, *args, **kwargs):
-        super(DemodCacheTape, self).__init__(*args, **kwargs)
-        self._gnrc_afe = args[0].options.gnrc_afe
+class DemodCacheTape:
+    """Expose the native tape cache through the shared field reader API."""
+
+    def __init__(
+        self, rf, infile, loader, rf_args, cachesize=256, num_worker_threads=6,
+        MTF_tolerance=0.05,
+    ):
+        self.rf = rf
+        self.infile = infile
+        self.loader = loader
+        self.ended = False
+        field_samples = int(rf.freq_hz / (rf.SysParams["FPS"] * 2)) + 1
+        self._cache = BlockCache(
+            rf.blocklen, rf.blockcut, rf.blockcut_end, field_samples,
+            cachesize, num_worker_threads,
+        )
+        self.blocksize = self._cache.blocksize
+        self._gnrc_afe = rf.options.gnrc_afe
         if self._gnrc_afe:
             self.zmqsend = ZMQSend()
             self.zmqreceive = ZMQReceive()
@@ -25,51 +38,23 @@ class DemodCacheTape(DemodCache):
                 "You might want to do this in single threaded decode mode (-t 1 parameter) - TODO: might not work correctly with --no_resample yet."
             )
 
-    def worker(self, return_on_empty=False):
-        """Override to skip mtf stuff since that's laserdisc specific."""
-        blocksrun = 0
-        blockstime = 0
+    def read(self, begin, length, MTF=0, getraw=False, forceredo=False):
+        # MTF compensation only applies to LaserDisc.
+        return self._cache.read(self, begin, length, bool(forceredo), getraw)
 
-        rf = self.rf
+    def flush_demod(self):
+        self._cache.flush()
 
-        while True:
-            if return_on_empty and self.q_in.qsize() == 0:
-                return
+    def setparams(self, params):
+        self.flush_demod()
+        for mapping in (self.rf.SysParams, self.rf.DecoderParams):
+            mapping.update({key: value for key, value in params.items() if key in mapping})
+        self.rf.computefilters()
 
-            item = self.q_in.get()
-
-            if item is None or item[0] == "END":
-                return
-
-            if item[0] == "DEMOD":
-                blocknum, block, _, request = item[1:]
-
-                if self._gnrc_afe:
-                    raw_input = block["rawinput"]
-                    raw_size = raw_input.size
-                    self.zmqsend.send(raw_input)
-                    block["rawinput"] = self.zmqreceive.receive(raw_size)
-
-                output = {}
-
-                if "fft" not in block:
-                    fftdata = None
-                else:
-                    fftdata = block["fft"]
-
-                st = time.time()
-                output["demod"] = rf.demodblock(
-                    data=block["rawinput"],
-                    fftdata=fftdata,
-                    mtf_level=0,
-                    cut=True,
-                )
-                blockstime += time.time() - st
-                blocksrun += 1
-
-                output["request"] = request
-                output["MTF"] = 0  # Not used so just set to 0 for time.
-
-                self.q_out.put((blocknum, output))
-            elif item[0] == "NEWPARAMS":
-                self.apply_newparams(item[1])
+    def end(self):
+        if not self.ended:
+            self._cache.close()
+            self.ended = True
+            close = getattr(self.loader, "_close", None)
+            if callable(close):
+                close()

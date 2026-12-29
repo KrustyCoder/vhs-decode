@@ -703,19 +703,16 @@ def main(args=None, use_gui=False):
                 extra_options=extra_options,
                 field_order_action=args.field_order_action,
             )
-            if args.start_fileloc != -1:
-                calib.roughseek(args.start_fileloc, False)
-            else:
-                calib.roughseek(firstframe * 2)
+            try:
+                if args.start_fileloc != -1:
+                    calib.roughseek(args.start_fileloc, False)
+                else:
+                    calib.roughseek(firstframe * 2)
 
-            while calib.fields_written < (calib_frames * 2):
-                f = calib.readfield()
-                if f is None:
-                    break
-                f.prevfield = None
-
-            lo_trim = calib.rf.secam_servo_avg.pull()
-            calib.close()
+                calib.run(calib_frames)
+                lo_trim = calib.rf.secam_servo_avg.pull()
+            finally:
+                calib.close()
 
             if lo_trim is not None:
                 rf_options["secam_lo_trim"] = lo_trim
@@ -769,72 +766,48 @@ def main(args=None, use_gui=False):
     if system == "NTSC" and not args.ntscj:
         vhsd.blackIRE = 7.5
 
-    done = False
+    write_snapshot = lddu.JSONSnapshot(outname, vhsd.verboseVITS)
+    output_dir = os.path.dirname(os.path.abspath(outname))
 
-    jsondumper = lddu.JSONDumper(vhsd, outname)
-
-    def cleanup():
-        jsondumper.close()
-        vhsd.close()
+    def checkpoint():
+        # Leave room for the next 500 fields and unrelated disk activity.
+        min_free = 10 * 1024**3
+        try:
+            if shutil.disk_usage(output_dir).free < min_free:
+                print(
+                    "\nLess than 10GB of free disk space is remaining, decoding paused. Decoding will resume once there is more space, or press Ctrl+C to exit.",
+                    file=sys.stderr,
+                )
+                while shutil.disk_usage(output_dir).free < min_free:
+                    time.sleep(1)
+                print("\nDisk space available, resuming decode.", file=sys.stderr)
+        except OSError:
+            pass  # Some filesystems cannot report free space.
 
     logger.debug("Sys Parameters: \n" + json.dumps(vhsd.rf.SysParams, sort_keys=True, indent=4))
     logger.debug("RF Parameters: \n" + json.dumps(vhsd.rf.DecoderParams, sort_keys=True, indent=4))
 
-    while not done and vhsd.fields_written < (req_frames * 2):
-        try:
-            f = vhsd.readfield()
-        except KeyboardInterrupt:
-            print("\nTerminated, saving JSON and exiting")
-            cleanup()
-            sys.exit(1)
-        except Exception as err:
-            print(
-                "\nERROR - please paste the following into a bug report:",
-                file=sys.stderr,
-            )
-            print("current sample:", vhsd.fdoffset, file=sys.stderr)
-            print("arguments:", args, file=sys.stderr)
-            print("Exception:", err, " Traceback:", file=sys.stderr)
-            traceback.print_tb(err.__traceback__)
-            cleanup()
-            sys.exit(1)
-
-        if f is None:
-            done = True
-        else:
-            f.prevfield = None
-
-        if vhsd.fields_written < 100 or ((vhsd.fields_written % 500) == 0):
-            jsondumper.write()
-            # Check free disk space
-            output_dir = os.path.dirname(os.path.abspath(outname))
-            try:
-                free_space = shutil.disk_usage(output_dir).free
-                if (
-                    free_space < 1024 * 1024 * 1024 * 10
-                ):  # 10GB, 500 fields_written needs around 675MB, 1G0B for some margin because there can be other things writing to the disk as well, the disk might fill before the next check otherwise.
-                    print(
-                        "\nLess than 10GB of free disk space is remaining, decoding paused. Decoding will resume once there is more space, or press Ctrl+C to exit.",
-                        file=sys.stderr,
-                    )
-                    while True:
-                        try:
-                            time.sleep(1)
-                            free_space = shutil.disk_usage(output_dir).free
-                            if free_space >= 1024 * 1024 * 1024 * 10:  # 10GB
-                                print("\nDisk space available, resuming decode.", file=sys.stderr)
-                                break
-                        except KeyboardInterrupt:
-                            print("\nTerminated, saving JSON and exiting")
-                            cleanup()
-                            sys.exit(1)
-            except OSError:
-                pass  # Ignore if we can't check disk space
+    try:
+        vhsd.run(req_frames, checkpoint, write_snapshot)
+    except KeyboardInterrupt:
+        print("\nTerminated, saving JSON and exiting")
+        sys.exit(1)
+    except Exception as err:
+        print(
+            "\nERROR - please paste the following into a bug report:",
+            file=sys.stderr,
+        )
+        print("current sample:", vhsd.fdoffset, file=sys.stderr)
+        print("arguments:", args, file=sys.stderr)
+        print("Exception:", err, " Traceback:", file=sys.stderr)
+        traceback.print_tb(err.__traceback__)
+        sys.exit(1)
+    finally:
+        vhsd.close()
 
     if vhsd.fields_written:
         print("\nCompleted: saving JSON and exiting.", file=sys.stderr)
     else:
         print("\nCompleted without handling any frames.", file=sys.stderr)
 
-    cleanup()
     sys.exit(0)

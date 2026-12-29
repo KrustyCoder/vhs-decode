@@ -3,9 +3,7 @@ import time
 import numpy as np
 import traceback
 import scipy.signal as sps
-import threading
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
 
 import lddecode.core as ldd
 
@@ -45,6 +43,7 @@ from vhsdecode.compute_video_filters import (
     CHROMA_AUDIO_NOTCH_Q,
 )
 from vhsdecode import compute_video_filters as cvf
+from vhsdecode._pipeline import TapePipeline
 from vhsdecode.demodcache import DemodCacheTape
 from vhsdecode.filters import sosfiltfilt as filter_sos
 from vhsdecode.dbwriter import DBWriter
@@ -94,67 +93,60 @@ class VHSDecode(ldd.LDdecode):
         # This is kinda hacky and should be sorted in a better way ideally.
         temp_init = ldd.DemodCache.__init__
         ldd.DemodCache.__init__ = _demodcache_dummy
-        self._processing_thread_pool = ThreadPoolExecutor(max_workers=threads + 1)
 
-        # HACK - override this in a hacky way for now to skip generating some filters we don't use.
-        # including one that requires > 20 mhz sample rate.
-        # Have to this inside this class do avoid test issues.
+        original_filters = ldd.RFDecode.computefilters
+        sys_params_pal = ldd.SysParams_PAL
+        # The base constructor builds LaserDisc filters that are unused on tape.
         ldd.RFDecode.computefilters = _computefilters_dummy
+        try:
+            if system == "405":
+                # If we are using 405-line we need to override this so the superclasses are initialized with the right values.
+                ldd.SysParams_PAL = vhs_formats.get_sys_params_405()
+            elif system == "819":
+                # If we are using 819-line we need to override this so the superclasses are initialized with the right values.
+                ldd.SysParams_PAL = vhs_formats.get_sys_params_819()
 
-        if system == "405":
-            sys_params_pal_temp = ldd.SysParams_PAL.copy()
-            # If we are using 405-line we need to override this so the superclasses are initialized with the right values.
-            ldd.SysParams_PAL = vhs_formats.get_sys_params_405()
-        elif system == "819":
-            sys_params_pal_temp = ldd.SysParams_PAL.copy()
-            # If we are using 819-line we need to override this so the superclasses are initialized with the right values.
-            ldd.SysParams_PAL = vhs_formats.get_sys_params_819()
+            # We pass None as output filename to avoid superclass creating output file and database here.
+            super(VHSDecode, self).__init__(
+                fname_in,
+                None,
+                freader,
+                logger,
+                analog_audio=False,
+                system=vhs_formats.parent_system(system),
+                doDOD=doDOD,
+                threads=threads,
+                inputfreq=inputfreq,
+                extra_options=extra_options,
+            )
 
-        # We pass None as output filename to avoid superclass creating output file and database here.
-        super(VHSDecode, self).__init__(
-            fname_in,
-            None,
-            freader,
-            logger,
-            analog_audio=False,
-            system=vhs_formats.parent_system(system),
-            doDOD=doDOD,
-            threads=threads,
-            inputfreq=inputfreq,
-            extra_options=extra_options,
-        )
+            if system == "819":
+                # We need a larger buffer for 819-line input
+                # TODO: Is this useful for normal formats too?
+                self.readlen = self.rf.linelen * 500
+            # else:
+            #    self.readlen = int(self.readlen * 1.1)
 
-        if system == "819":
-            # We need a larger buffer for 819-line input
-            # TODO: Is this useful for normal formats too?
-            self.readlen = self.rf.linelen * 500
-        # else:
-        #    self.readlen = int(self.readlen * 1.1)
-
-        # Adjustment for output to avoid clipping.
-        self.level_adjust = level_adjust
-        # Overwrite the rf  with the VHS-altered one
-        self.rf = VHSRFDecode(
-            processing_thread_pool=self._processing_thread_pool,
-            system=system,
-            tape_format=tape_format,
-            inputfreq=inputfreq,
-            rf_options=rf_options,
-            extra_options=extra_options,
-            debug_plot=debug_plot,
-        )
-
-        if system == "405":
-            # TODO: oln 18/03/2026 This wasn't reset correctly, not sure if it's relevant or not.
-            ldd.SysParams_PAL = sys_params_pal_temp
+            # Adjustment for output to avoid clipping.
+            self.level_adjust = level_adjust
+            # Overwrite the rf  with the VHS-altered one
+            self.rf = VHSRFDecode(
+                system=system,
+                tape_format=tape_format,
+                inputfreq=inputfreq,
+                rf_options=rf_options,
+                extra_options=extra_options,
+                debug_plot=debug_plot,
+            )
+        finally:
+            ldd.SysParams_PAL = sys_params_pal
+            ldd.RFDecode.computefilters = original_filters
+            ldd.DemodCache.__init__ = temp_init
 
         # Store reference to ourself in the rf decoder - needed to access data location for track
         # phase, may want to do this in a better way later.
         self.rf.decoder = self
         self.FieldClass = field_class_from_formats(system, tape_format)
-
-        # Restore init functino now that superclass constructor is finished.
-        ldd.DemodCache.__init__ = temp_init
 
         self.demodcache = DemodCacheTape(
             self.rf,
@@ -164,13 +156,13 @@ class VHSDecode(ldd.LDdecode):
             num_worker_threads=self.numthreads,
         )
 
+        self._pipeline = TapePipeline(self.numthreads)
         self._db_writer = DBWriter(fname_out) if extra_options.get("write_db") else None
         self.dbconn = None
         if self._db_writer:
             self.dbconn = self._db_writer.db_connection
             self.create_db_schema()
 
-        # self._io_thread_pool = ThreadPoolExecutor(2)
 
         self.outfile_chroma = None
 
@@ -394,14 +386,9 @@ class VHSDecode(ldd.LDdecode):
         self.fields_written += 1
 
     def close(self):
-        if self.decodethread and self.decodethread.is_alive():
-            self.decodethread.join()
-            self.decodethread = None
+        self._pipeline.close()
         if self.rf.options.write_chroma:
-            setattr(self, "outfile_chroma", None)
-
-        if self._processing_thread_pool is not None:
-            self._processing_thread_pool.shutdown(wait=True)
+            self.outfile_chroma = None
         super(VHSDecode, self).close()
 
     def computeMetricsPAL(self, metrics, f, fp=None):
@@ -445,182 +432,43 @@ class VHSDecode(ldd.LDdecode):
             )
             return None
 
+    def run(self, frames, checkpoint=None, write_snapshot=None):
+        self._pipeline.run(self, frames, checkpoint, write_snapshot)
+
     def readfield(self, initphase=False):
-        done = False
-        adjusted = False
-        redo = None
-        df_args = None
-        f = None
-        offset = 0
+        return self._pipeline.readfield(self, initphase)
 
-        if len(self.fieldstack) >= 2:
-            ## Done in main files
-            # XXX: Need to cut off the previous field here, since otherwise
-            # it'll leak for now.
-            # if self.fieldstack[-1]:
-            #    self.fieldstack[-1].prevfield = None
-            self.fieldstack.pop(-1)
+    def _adjust_levels(self, f):
+        """Return whether the field needs decoding again with corrected levels."""
+        sync_hz, ire0_hz, ire100_hz = self.detectLevels(f)
 
-        while done is False:
-            if self.second_decode is None and self.fields_written:
-                self.second_decode = time.time()
+        actualwhiteIRE = f.rf.hztoire(ire100_hz)
 
-            if redo:
-                # Drop existing thread
-                self.decodethread = None
+        sync_ire_diff = lddu.nb_abs(
+            self.rf.hztoire(sync_hz) - self.rf.DecoderParams["vsync_ire"]
+        )
+        whitediff = lddu.nb_abs(self.rf.hztoire(ire100_hz) - actualwhiteIRE)
+        ire0_diff = lddu.nb_abs(self.rf.hztoire(ire0_hz))
 
-                f, offset = self.decodefield(
-                    redo, self.mtf_level, self.fieldstack[0], initphase, redo
-                )
-                # Only allow one redo, no matter what
-                done = True
-                redo = None
+        acceptable_diff = 2 if self.fields_written else 0.5
 
-            else:
-                if self.decodethread and self.decodethread.ident:
-                    self.decodethread.join()
-                    self.decodethread = None
+        if max((whitediff, ire0_diff, sync_ire_diff)) > acceptable_diff:
+            hz_ire = (ire100_hz - ire0_hz) / 100
+            vsync_ire = (sync_hz - ire0_hz) / hz_ire
 
-                # In non-threaded mode self.threadreturn was filled earlier...
-                # ... but if the first call, this is empty
-                if len(self.threadreturn) > 0:
-                    f, offset = self.threadreturn["field"], self.threadreturn["offset"]
-
-            # Start new thread
-            self.threadreturn = {}
-            if f and f.valid:
-                prevfield = f
-                toffset = self.fdoffset + offset
-            else:
-                prevfield = None
-                toffset = self.fdoffset
-
-                if offset:
-                    toffset += offset
-
-            df_args = (
-                toffset,
-                self.mtf_level,
-                prevfield,
-                initphase,
-                False,
-                self.threadreturn,
-            )
-
-            # The chroma processing of this field below retunes the chroma AFC
-            # while the next field's decode runs its burst lock against it;
-            # latch the heterodyne that burst lock uses before starting the
-            # decode so the result does not depend on which gets there first.
-            self.rf.chroma_afc.latchChromaHet()
-
-            # decode the next field in a thread so the result is ready for the next iteration
-            if self.numthreads != 0:
-                self.decodethread = threading.Thread(
-                    target=self.decodefield, args=df_args
-                )
-                self.decodethread.start()
-            else:
-                self.decodefield(*df_args)
-
-            # process previous run
-            if f:
-                self.fdoffset += offset
-            elif offset is None:
-                # Probable end, so push an empty field
-                self.fieldstack.insert(0, None)
-
-            if f and f.valid:
-                picture, audio, efm = f.downscale(
-                    linesout=self.output_lines,
-                    final=True,
-                    audio=self.analog_audio,
-                    lastfieldwritten=self.lastFieldWritten,
-                )
-
-                _ = self.computeMetrics(f, None, verbose=True)
-                # if "blackToWhiteRFRatio" in metrics and adjusted is False:
-                #    keep = 900 if self.isCLV else 30
-                #    self.bw_ratios.append(metrics["blackToWhiteRFRatio"])
-                #    self.bw_ratios = self.bw_ratios[-keep:]
-
-                redo = f.needrerun
-                if redo:
-                    redo = self.fdoffset - offset
-
-                # Perform AGC changes on first fields only to prevent luma mismatch intra-field
-                if self.useAGC and f.isFirstField and f.sync_confidence > 80:
-                    # TODO: actuall test this after changes
-                    sync_hz, ire0_hz, ire100_hz = self.detectLevels(f)
-
-                    actualwhiteIRE = f.rf.hztoire(ire100_hz)
-
-                    sync_ire_diff = lddu.nb_abs(
-                        self.rf.hztoire(sync_hz) - self.rf.DecoderParams["vsync_ire"]
+            if vsync_ire > -20:
+                ldd.logger.warning(
+                    "At field #{0}, Auto-level detection malfunction (vsync IRE computed at {1}, nominal ~= -40), possible disk skipping".format(
+                        len(self.fieldinfo), np.round(vsync_ire, 2)
                     )
-                    whitediff = lddu.nb_abs(self.rf.hztoire(ire100_hz) - actualwhiteIRE)
-                    ire0_diff = lddu.nb_abs(self.rf.hztoire(ire0_hz))
-
-                    acceptable_diff = 2 if self.fields_written else 0.5
-
-                    if max((whitediff, ire0_diff, sync_ire_diff)) > acceptable_diff:
-                        hz_ire = (ire100_hz - ire0_hz) / 100
-                        vsync_ire = (sync_hz - ire0_hz) / hz_ire
-
-                        if vsync_ire > -20:
-                            ldd.logger.warning(
-                                "At field #{0}, Auto-level detection malfunction (vsync IRE computed at {1}, nominal ~= -40), possible disk skipping".format(
-                                    len(self.fieldinfo), np.round(vsync_ire, 2)
-                                )
-                            )
-                        else:
-                            redo = self.fdoffset - offset
-
-                            self.rf.DecoderParams["ire0"] = ire0_hz
-                            # Note that vsync_ire is a negative number, so (sync_hz - ire0_hz) is correct
-                            self.rf.DecoderParams["hz_ire"] = hz_ire
-                            self.rf.DecoderParams["vsync_ire"] = vsync_ire
-
-                if adjusted is False and redo:
-                    self.demodcache.flush_demod()
-                    adjusted = True
-                    self.fdoffset = redo
-                else:
-                    done = True
-                    self.fieldstack.insert(0, f)
-
-            if f is None and offset is None:
-                # EOF, probably
-                return None
-
-            if self.decodethread and not self.decodethread.ident and not redo:
-                self.decodethread.start()
-
-        if f is None or f.valid is False:
-            return None
-
-        if f is not None and self.fname_out is not None:
-            # Only write a FirstField first
-            if len(self.fieldinfo) == 0 and not f.isFirstField:
-                return f
-
-            fi, duplicateField, writeField = self.buildmetadata(f)
-
-            if writeField:
-                self.lastvalidfield[f.isFirstField] = (f, fi, picture, audio, efm)
-
-            if duplicateField:
-                if self.lastvalidfield[not f.isFirstField] is not None:
-                    self.writeout(self.lastvalidfield[not f.isFirstField])
-                    self.writeout(self.lastvalidfield[f.isFirstField])
-
-                # If this is the first field to be written, don't write anything
-                return f
-
-            if writeField:
-                self.lastFieldWritten = (self.fields_written, f.readloc)
-                self.writeout(self.lastvalidfield[f.isFirstField])
-
-        return f
+                )
+            else:
+                self.rf.DecoderParams["ire0"] = ire0_hz
+                # Note that vsync_ire is a negative number, so (sync_hz - ire0_hz) is correct
+                self.rf.DecoderParams["hz_ire"] = hz_ire
+                self.rf.DecoderParams["vsync_ire"] = vsync_ire
+                return True
+        return False
 
 
 class VHSRFDecode(ldd.RFDecode):
@@ -643,8 +491,6 @@ class VHSRFDecode(ldd.RFDecode):
             has_analog_audio=False,
             extra_options=extra_options,
         )
-        if processing_thread_pool is None:
-            processing_thread_pool = ThreadPoolExecutor(max_workers=1)
         self._processing_thread_pool = processing_thread_pool
 
         # Store a separate setting for *color* system as opposed to 525/625 line here.

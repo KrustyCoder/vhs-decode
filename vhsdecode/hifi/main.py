@@ -29,6 +29,7 @@ from contextlib import nullcontext, suppress
 import numpy as np
 import soundfile as sf
 
+from vhsdecode import _audio_pipeline
 from vhsdecode.hifi.utils import (
     NUMA,
     DecoderSharedMemory,
@@ -1830,25 +1831,29 @@ async def decode_parallel(
     atexit.register(output_file_process.terminate)
     atexit.register(output_file_process.join)
 
-    async def read_and_send_to_decoder(
-        f,
-        decoder,
-        decoder_state,
-        input_position,
-        exit_requested,
-        previous_overlap,
-        previous_block
-    ):
+    previous_overlap = None
+    previous_block = np.empty(block_size, dtype=REAL_DTYPE)
+
+    def read_block(buffer_name, numa_node, block_num):
+        # The native dispatcher calls this on the I/O thread. The shared
+        # memory layout and overlap calculations belong to DecoderState.
+        nonlocal previous_overlap
+        decoder_state = DecoderState(
+            decoder, buffer_name, 0, block_size, block_num, False, numa_node
+        )
+        if block_num == 0:
+            previous_overlap = np.empty(decoder_state.block_read_overlap, dtype=REAL_DTYPE)
+
         buffer = DecoderSharedMemory(decoder_state)
         # read input data into the shared memory buffer
         block_in = buffer.get_block_in()
         try:
-            frames_read = await f.buffer_read_into(block_in)
+            frames_read = f.buffer_read_into_sync(block_in)
         except sf.LibsndfileError as e:
             print("Error decoding input rf:", e)
             print("Stopping decode...")
             frames_read = 0
-        
+
         decoder_state.block_frames_read = frames_read
         decoder_state.is_last_block = frames_read < len(block_in) or exit_requested or stop_requested.value
 
@@ -1927,12 +1932,18 @@ async def decode_parallel(
 
         buffer.close()
 
-        # submit the block to the decoder
-        # blocks should complete roughly in the order that they are submitted
-        numa_node = decoder_state.numa_node
-        decoder_in_queues[numa_node].put(decoder_state)
+        return decoder_state
 
-        return decoder_state.is_last_block
+    def progress():
+        progressB.print(input_position.value)
+        log_decode(
+            start_time,
+            input_position.value,
+            total_samples_decoded.value,
+            blocks_enqueued.value,
+            decode_options["input_rate"],
+            decode_options["audio_rate"],
+        )
 
     print(f"Starting decode...")
 
@@ -1972,96 +1983,39 @@ async def decode_parallel(
     if ui_t is not None:
         ui_transport_task = asyncio.create_task(ui_task(stop_requested, ui_t))
 
-    with as_soundfile(input_file, input_format_override) as f:
-        loop = asyncio.get_event_loop()
-        previous_block = np.empty(block_size, dtype=REAL_DTYPE)
-        progressB = TimeProgressBar(f.frames, f.frames)
-        block_num = 0
-        force_immediate_stop = False
-
-        while True:
-            # get the next available shared memory buffer
-            while True:
-                try:
-                    buffer_name, numa_node = await loop.run_in_executor(
-                        None, shared_memory_idle_queue.get
-                    )
-                    break
-                except InterruptedError:
-                    pass
-                except EOFError:
-                    force_immediate_stop = True
-                    break
-
-            if force_immediate_stop:
-                with stop_requested.get_lock():
-                    stop_requested.value = STOP_IMMEDIATE_REQUESTED
-                break
-
-            decoder_state = DecoderState(
-                decoder, buffer_name, 0, block_size, block_num, False, numa_node
+    loop = asyncio.get_running_loop()
+    try:
+        with as_soundfile(input_file, input_format_override) as f:
+            progressB = TimeProgressBar(f.frames, f.frames)
+            submitted = await loop.run_in_executor(
+                None,
+                _audio_pipeline.dispatch,
+                shared_memory_idle_queue,
+                decoder_in_queues,
+                blocks_enqueued,
+                read_block,
+                progress,
             )
+            if not submitted:
+                stop_requested.value = STOP_IMMEDIATE_REQUESTED
 
-            if decoder_state.block_num == 0:
-                previous_overlap = np.empty(
-                    decoder_state.block_read_overlap, dtype=REAL_DTYPE, order="C"
-                )
-
-            is_last_block = await read_and_send_to_decoder(
-                f,
-                decoder,
-                decoder_state,
-                input_position,
-                exit_requested,
-                previous_overlap,
-                previous_block
+        print("\nDecode finishing up. Emptying the queue\n")
+        if stop_requested.value != STOP_IMMEDIATE_REQUESTED:
+            await loop.run_in_executor(
+                None, _audio_pipeline.drain, decode_done, output_file_process, decoder_processes
             )
-            
-            with blocks_enqueued.get_lock():
-                progressB.print(input_position.value)
-                blocks_enqueued.value += 1
+    finally:
+        for p in decoder_processes:
+            cleanup_process(p)
+        post_processor.close()
+        cleanup_process(output_file_process)
 
-            log_decode(
-                start_time,
-                input_position.value,
-                total_samples_decoded.value,
-                blocks_enqueued.value,
-                decode_options["input_rate"],
-                decode_options["audio_rate"],
-            )
+        for shared_memory in shared_memory_instances:
+            shared_memory.close()
+            shared_memory.unlink()
+            atexit.unregister(shared_memory.close)
+            atexit.unregister(shared_memory.unlink)
 
-            if is_last_block:
-                break
-
-            block_num += 1
-
-    print("")
-    print("Decode finishing up. Emptying the queue")
-    print("")
-    
-    with stop_requested.get_lock():
-        should_wait_for_decode_done = stop_requested.value != STOP_IMMEDIATE_REQUESTED
-
-    if should_wait_for_decode_done:
-        while not decode_done.wait(timeout=0.1):
-            if not output_file_process.is_alive():
-                print("WARN: output process exited before signaling decode completion.")
-                break
-            if any(not process.is_alive() for process in decoder_processes):
-                print("WARN: one or more decoder workers exited early; forcing cleanup.")
-                break
-
-    for p in decoder_processes:
-        cleanup_process(p)
-    post_processor.close()
-    cleanup_process(output_file_process)
-
-    for shared_memory in shared_memory_instances:
-        shared_memory.close()
-        shared_memory.unlink()
-        atexit.unregister(shared_memory.close)
-        atexit.unregister(shared_memory.unlink)
-    
     with peak_gain.get_lock():
         audio_rate = decode_options["audio_rate"]
 

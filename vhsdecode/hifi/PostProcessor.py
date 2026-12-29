@@ -5,14 +5,7 @@ from multiprocessing import (
     current_process,
 )
 
-from vhsdecode.hifi.utils import (
-    DecoderSharedMemory,
-    PostProcessorSharedMemory,
-    NumbaAudioArray,
-    REAL_DTYPE,
-    cleanup_process
-)
-
+from vhsdecode import _audio_pipeline
 from numba import njit, guvectorize
 import numba
 import atexit
@@ -607,90 +600,16 @@ class PostProcessor:
         r_tx,
     ):
         setproctitle(current_process().name)
-        next_block = 0
-        last_block_submitted = -1
-        block_queue = []
-
-        done = False
-        while not done:
-            while True:
-                try:
-                    in_decoder_state = decoder_out_queue.get()
-                    break
-                except InterruptedError:
-                    pass
-                except EOFError:
-                    return
-
-            buffer = DecoderSharedMemory(in_decoder_state)
-
-            in_preL_buffer = buffer.get_pre_left()
-            in_preR_buffer = buffer.get_pre_right()
-
-            in_preL = np.empty(in_decoder_state.block_audio_final_len, dtype=REAL_DTYPE, order="C")
-            in_preR = np.empty(in_decoder_state.block_audio_final_len, dtype=REAL_DTYPE, order="C")
-
-            DecoderSharedMemory.copy_data_float32(
-                in_preL_buffer, in_preL, len(in_preL)
-            )
-            DecoderSharedMemory.copy_data_float32(
-                in_preR_buffer, in_preR, len(in_preR)
-            )
-
-            buffer.close()
-
-            decoder_shared_memory_idle_queue.put((in_decoder_state.name, in_decoder_state.numa_node))
-            with blocks_enqueued.get_lock():
-                blocks_enqueued.value -= 1
-
-            # blocks are received from the decoder processes out of order
-            # gather them into ordered chunk and process sequentially
-            assert (
-                last_block_submitted < in_decoder_state.block_num
-            ), f"Warning, block was repeated, got {in_decoder_state.block_num}, already processed {last_block_submitted}"
-            block_queue.append((in_decoder_state, in_preL, in_preR))
-
-            if in_decoder_state.block_num == next_block:
-                # process queued data in order of block number
-                block_queue.sort(key=lambda x: x[0].block_num)
-
-                # enqueue the blocks in order
-                while len(block_queue) > 0 and (
-                    block_queue[0][0].block_num <= next_block
-                ):
-                    while True:
-                        try:
-                            name, numa_node = post_processor_shared_memory_idle_queue.get()
-                            break
-                        except InterruptedError:
-                            pass
-                        except EOFError:
-                            return
-
-                    decoder_state, preL, preR = block_queue.pop(0)
-
-                    decoder_state.name = name
-                    buffer = PostProcessorSharedMemory(decoder_state)
-
-                    post_processor_preL = buffer.get_pre_left()
-                    DecoderSharedMemory.copy_data_float32(
-                        preL,
-                        post_processor_preL,
-                        len(post_processor_preL),
-                    )
-                    post_processor_preR = buffer.get_pre_right()
-                    DecoderSharedMemory.copy_data_float32(
-                        preR,
-                        post_processor_preR,
-                        len(post_processor_preR),
-                    )
-
-                    l_tx.send((decoder_state, 0))
-                    r_tx.send((decoder_state, 1))
-
-                    next_block += 1
-                    last_block_submitted = decoder_state.block_num
-                    done = decoder_state.is_last_block
+        _audio_pipeline.order_audio(
+            decoder_out_queue,
+            decoder_shared_memory_idle_queue,
+            blocks_enqueued,
+            post_processor_shared_memory_idle_queue,
+            l_tx,
+            r_tx,
+            DecoderSharedMemory,
+            PostProcessorSharedMemory,
+        )
 
     def close(self):
         cleanup_process(self.block_sorter_process)

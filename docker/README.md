@@ -54,6 +54,11 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
     --no_resample --threads 3 --system NTSC --tf VHS -f 17.9 /in/vhs_ntsc.flac /out/vhs_ntsc
 ```
 
+Keep the worker count fixed when comparing outputs. The parity runner uses
+three workers for video and one for Hi-Fi. On the PAL Hi-Fi fixture, changing
+from one to two workers changed the final audio samples with both the Python
+and C++ schedulers.
+
 Use a volume with at least 10 GiB free for real video output. For Hi-Fi add
 `--shm-size=512m --entrypoint hifi-decode` before the image name.
 
@@ -67,9 +72,8 @@ Use a volume with at least 10 GiB free for real video output. For Hi-Fi add
   GNU Radio and Intel extras are outside this image.
 - Rust and Cython build the original decoder only. The Cargo manifests under
   [reference](reference) are copied from the baseline to fetch its locked crates.
-  The candidate builds four C++17 extensions using pybind11. Python still drives
-  the CLI, field processing, parts of chroma and audio processing, and the GUI.
-  Some operations still call NumPy, Numba and SciPy.
+  The candidate builds six C++17 extensions using pybind11. No separate
+  native libraries are required for scheduling.
 - Both source archives use the same build version `0.0.0` because version
   information is embedded in the JSON. Both runs share the host CPU and kernel.
   Differences in CPU dispatch, OS metadata or build version can affect hashes
@@ -78,3 +82,28 @@ Use a volume with at least 10 GiB free for real video output. For Hi-Fi add
 - To refresh the Python lock, use the command at the top of the lockfile with
   uv 0.13.9, review the changes and rebuild the base. To change the baseline,
   update the commit in `parity.sh` and the matching Cargo manifests together.
+
+## Decode orchestration
+
+The CLI and GUI use the same video scheduler. Rebuild the extensions with
+`python setup.py build_ext --inplace` after updating a source checkout.
+
+- [TapePipeline](../cpp/pipeline.cpp) drives both the main decode and ME-SECAM
+  calibration. It latches the chroma oscillator before starting the next field,
+  retires lookahead before retrying a field, orders field writes and schedules
+  JSON snapshots. The last snapshot is flushed even after an interrupted decode.
+- [BlockCache](../cpp/block_cache.hpp) indexes overlapping RF blocks by sample
+  position, prefetches into a bounded cache and assembles results in input order.
+  The [worker queues](../cpp/workers.hpp) run inline with `--threads 0`.
+  Otherwise one field worker can wait on independent demodulation workers.
+  A worker exception propagates to the caller.
+- The [Hi-Fi scheduler](../cpp/audio_pipeline.cpp) routes blocks by NUMA node,
+  reorders decoded stereo pairs before filtering and waits for output completion.
+
+Python still handles application startup, the GUI, file adapters, field creation,
+metadata formatting, Hi-Fi process setup and some signal processing through
+NumPy, Numba and SciPy. The separate LaserDisc field loop is unchanged.
+
+Run `python -m pytest -q tests/unit/test_pipeline.py tests/unit/test_audio_pipeline.py`
+for focused checks of retries, ordering, shutdown and error handling. Use the
+Docker comparisons above to verify actual output files.

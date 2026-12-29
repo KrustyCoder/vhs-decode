@@ -1514,12 +1514,7 @@ class JSONDumper:
         # only be set from the main thread in Python. The main thread already
         # ignores SIGINT during LDdecode setup, so this thread is unaffected.
 
-        indent = 4 if verboseVITS else None
-        linebreak = '\n' if verboseVITS else ''
-        separators = None if verboseVITS else (',', ':')
-        separator = ',' + linebreak
-        field_info = []
-
+        write_snapshot = JSONSnapshot(outname, verboseVITS)
         while True:
             try:
                 item = queue.get()
@@ -1531,43 +1526,61 @@ class JSONDumper:
             except (InterruptedError, KeyboardInterrupt):
                 break
 
-            # json serialize each field info object to a string
-            serialized_field_info = []
-            for field in next_field_info:
-                serialized_field_info.append(
-                    json.dumps(
-                        field,
-                        allow_nan=False,
-                        indent=indent,
-                        separators=separators
-                    )
+            write_snapshot(jsondict, next_field_info)
+            ready.clear()
+
+
+class JSONSnapshot:
+    """Serialize incremental batches in the same format for both pipelines."""
+
+    def __init__(self, outname, verboseVITS):
+        self.outname = outname
+        self.verboseVITS = verboseVITS
+        self.field_info = []
+
+    def __call__(self, jsondict, next_field_info):
+        outname = self.outname
+        verboseVITS = self.verboseVITS
+        indent = 4 if verboseVITS else None
+        linebreak = '\n' if verboseVITS else ''
+        separators = None if verboseVITS else (',', ':')
+        separator = ',' + linebreak
+
+        # json serialize each field info object to a string
+        serialized_field_info = []
+        for field in next_field_info:
+            serialized_field_info.append(
+                json.dumps(
+                    field,
+                    allow_nan=False,
+                    indent=indent,
+                    separators=separators
                 )
+            )
 
-            field_info.append(serialized_field_info)
+        self.field_info.append(serialized_field_info)
 
-            f = open(outname + ".tbc.json.tmp", "w")
-            f.write('{'+linebreak)
-            # write the field metadata
-            for (k, v) in jsondict.items():
-                json.dump(k, f, allow_nan=False, indent=indent, separators=separators)
-                f.write(':')
-                json.dump(v, f, allow_nan=False, indent=indent, separators=separators)
+        f = open(outname + ".tbc.json.tmp", "w")
+        f.write('{'+linebreak)
+        # write the field metadata
+        for (k, v) in jsondict.items():
+            json.dump(k, f, allow_nan=False, indent=indent, separators=separators)
+            f.write(':')
+            json.dump(v, f, allow_nan=False, indent=indent, separators=separators)
+            f.write(separator)
+
+        # Write the field info
+        f.write('"fields":['+linebreak)
+        for i, field in enumerate(itertools.chain.from_iterable(self.field_info)):
+            if i != 0:
                 f.write(separator)
 
-            # Write the field info
-            f.write('"fields":['+linebreak)
-            for i, field in enumerate(itertools.chain.from_iterable(field_info)):
-                if i != 0:
-                    f.write(separator)
+            f.write(field)
+        f.write(linebreak+']'+linebreak+'}')
 
-                f.write(field)
-            f.write(linebreak+']'+linebreak+'}')
-
-            f.write('\n')
-            f.close()
-            _atomic_replace_with_retry(outname + ".tbc.json.tmp", outname + ".tbc.json")
-
-            ready.clear()
+        f.write('\n')
+        f.close()
+        _atomic_replace_with_retry(outname + ".tbc.json.tmp", outname + ".tbc.json")
 
 
 class StridedCollector:
