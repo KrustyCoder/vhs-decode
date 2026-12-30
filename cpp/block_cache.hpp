@@ -19,7 +19,8 @@ using Sample = std::int64_t;
 class BlockCache {
     struct Block {
         py::object raw, demod;
-        Result pending;
+        std::shared_future<py::object> pending;
+        int batch_index = -1;
         std::list<Sample>::iterator position;
     };
     std::unordered_map<Sample, Block> blocks;
@@ -51,17 +52,44 @@ class BlockCache {
         return &block;
     }
 
-    void enqueue(const py::object& source, Block& block) {
+    // A batch shares a single completion, but each cache slot owns only its
+    // own decoded block after consumption. Eviction cannot invalidate a job.
+    void submit_batch(const py::object& backend, std::vector<Block*>& batch) {
+        if (batch.empty()) return;
+        py::list raw;
+        for (auto block : batch) raw.append(block->raw);
+        auto job = workers.submit([backend, raw] { return backend.attr("process")(raw); }).share();
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            batch[i]->pending = job;
+            batch[i]->batch_index = int(i);
+        }
+        batch.clear();
+    }
+
+    void enqueue(const py::object& source, Block& block, const py::object& backend,
+                 std::size_t batch_size, std::vector<Block*>& batch) {
         if (block.demod || block.pending.valid()) return;
         if (source.attr("_gnrc_afe").cast<bool>()) {
             source.attr("zmqsend").attr("send")(block.raw);
             block.raw = source.attr("zmqreceive").attr("receive")(block.raw.attr("size"));
         }
+        if (!backend.is_none()) {
+            batch.push_back(&block);
+            if (batch.size() == batch_size) submit_batch(backend, batch);
+            return;
+        }
         py::object demod = source.attr("rf").attr("demodblock");
         block.pending = workers.submit([demod, raw = block.raw] {
             return demod("data"_a = raw, "fftdata"_a = py::none(),
                          "mtf_level"_a = 0, "cut"_a = true);
-        });
+        }).share();
+    }
+
+    static py::object take(Block& block) {
+        auto pending = std::move(block.pending);
+        auto result = Workers::take(pending);
+        if (block.batch_index < 0) return result;
+        return result[py::int_(block.batch_index)];
     }
 
     void prune() {
@@ -119,7 +147,7 @@ public:
         BusyGuard guard(reading);
         for (auto& entry : blocks) {
             auto& block = entry.second;
-            if (block.pending.valid()) Workers::take(block.pending);
+            if (block.pending.valid()) take(block);
             block.demod = py::object();
         }
     }
@@ -132,6 +160,9 @@ public:
         if (redo) flush();
         BusyGuard guard(reading);
 
+        py::object backend = source.attr("vulkan_rf");
+        const auto batch_size = backend.is_none() ? 1 : backend.attr("batch_size").cast<std::size_t>();
+        std::vector<Block*> batch;
         // Inclusive last block is intentional, including an exact end boundary.
         const auto start = begin / size, last = (begin + count) / size;
         for (Sample b = start; b <= last; ++b) {
@@ -140,8 +171,10 @@ public:
                 prune();
                 return py::none();
             }
-            if (!raw) enqueue(source, *block);
+            if (!raw) enqueue(source, *block, backend, batch_size, batch);
         }
+
+        submit_batch(backend, batch);
 
         static constexpr std::array<const char*, 5> names{"input", "video", "audio", "efm", "rfhpf"};
         std::array<py::list, names.size()> parts;
@@ -153,7 +186,7 @@ public:
                 parts[0].append(block.raw[py::slice(lo, hi, 1)]);
                 continue;
             }
-            if (!block.demod) block.demod = Workers::take(block.pending);
+            if (!block.demod) block.demod = take(block);
             auto result = block.demod.cast<py::dict>();
             for (std::size_t k = 0; k < names.size(); ++k) {
                 if (result.contains(names[k])) parts[k].append(result[names[k]]);
@@ -174,8 +207,9 @@ public:
         for (Sample i = 1; i < ahead && i <= budget; ++i) {
             Block* block = load(source, last + i);
             if (!block) break;
-            enqueue(source, *block);
+            enqueue(source, *block, backend, batch_size, batch);
         }
+        submit_batch(backend, batch);
         prune();
         return output;
     }

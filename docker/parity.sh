@@ -14,9 +14,9 @@ if [[ $(git -C tests/data rev-parse HEAD) != "$data" ]] || ! git -C tests/data d
 fi
 image=vhs:base
 gpu=()
-if [[ ${VHS_VULKAN:-0} == 1 ]]; then
+if [[ ${VHS_VULKAN:-0} == 1 || ${VHS_VULKAN_RF:-0} != 0 ]]; then
     image=vhs:vulkan-base
-    gpu+=(-e VHS_BUILD_VULKAN=1 -e "VHS_VULKAN_DEVICE=${VHS_VULKAN_DEVICE:-}")
+    gpu+=(-e VHS_BUILD_VULKAN=1 -e "VHS_VULKAN_RF=${VHS_VULKAN_RF:-0}" -e "VHS_VULKAN_DEVICE=${VHS_VULKAN_DEVICE:-}")
     if [[ ${VHS_VULKAN_DEVICE:-} != llvmpipe ]]; then
         node=${VHS_RENDER_NODE:-/dev/dri/renderD128}
         [[ -c $node && $node =~ ^/dev/dri/renderD[0-9]+$ ]] || {

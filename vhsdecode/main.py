@@ -112,7 +112,7 @@ def main(args=None, use_gui=False):
         use_gui=use_gui,
     )
 
-    gpu = parser.add_argument_group("Vulkan time-base correction (experimental)")
+    gpu = parser.add_argument_group("Vulkan acceleration (experimental)")
     gpu.add_argument(
         "--vulkan", action="store_true",
         help="Offload 16-tap time-base correction to Vulkan. Requires a Vulkan-enabled build.",
@@ -123,7 +123,21 @@ def main(args=None, use_gui=False):
     )
     gpu.add_argument(
         "--vulkan-verify", action="store_true",
-        help="Enable Vulkan and check each resampled field against the CPU before writing.",
+        help="Check each resampled field against the CPU. With --vulkan-rf also fail on any RF mismatch.",
+    )
+
+    rf_modes = gpu.add_mutually_exclusive_group()
+    rf_modes.add_argument(
+        "--vulkan-rf", action="store_true",
+        help="Use batched VkFFT RF processing and retain the CPU result for any differing block.",
+    )
+    rf_modes.add_argument(
+        "--vulkan-rf-fast", action="store_true",
+        help="Skip the full RF reference. Recheck ambiguous chroma blocks. Output hashes may change.",
+    )
+    gpu.add_argument(
+        "--vulkan-batch", type=int, default=8, choices=range(1, 33), metavar="N",
+        help="RF blocks per VkFFT submission (1 to 32, default 8).",
     )
 
     parser.add_argument(
@@ -599,13 +613,20 @@ def main(args=None, use_gui=False):
             sys.exit(1)
 
     field_resampler = None
-    if args.vulkan or args.vulkan_verify or args.vulkan_device is not None:
+    use_rf = args.vulkan_rf or args.vulkan_rf_fast
+    if use_rf and args.debug_plot:
+        parser.error("RF debug plots require the CPU RF path")
+    if args.vulkan_rf_fast and args.vulkan_verify:
+        parser.error("--vulkan-verify requires --vulkan-rf instead of --vulkan-rf-fast")
+    if use_rf or args.vulkan or args.vulkan_verify or args.vulkan_device is not None:
         try:
             from vhsdecode._vulkan import Resampler
+            if use_rf:
+                from vhsdecode import _vulkan_rf  # noqa: F401
         except ImportError as exc:
-            parser.error(f"Vulkan unavailable ({exc}). Build with VHS_BUILD_VULKAN=1.")
+            parser.error(f"Vulkan unavailable ({exc}). Build with VHS_BUILD_VULKAN=1 and set VKFFT_INCLUDE for RF.")
         try:
-            field_resampler = Resampler(args.vulkan_device or "", args.vulkan_verify)
+            field_resampler = Resampler(args.vulkan_device or "", args.vulkan_verify or args.vulkan_rf)
         except RuntimeError as exc:
             parser.error(f"Vulkan initialization failed: {exc}")
         print(f"Vulkan time-base correction on {field_resampler.device}", file=sys.stderr)
@@ -677,6 +698,12 @@ def main(args=None, use_gui=False):
     extra_options = get_extra_options(args, not use_gui)
     extra_options["params_file"] = args.params_file
     extra_options["orc"] = args.orc
+    if use_rf:
+        mode = "verify" if args.vulkan_verify else "fast" if args.vulkan_rf_fast else "checked"
+        extra_options["vulkan_rf"] = (field_resampler.device, args.vulkan_batch, mode)
+        print(f"VkFFT RF processing, {mode} mode, batch size {args.vulkan_batch}", file=sys.stderr)
+        if args.vulkan_rf_fast:
+            print("Full RF comparison disabled. Output hashes may differ.", file=sys.stderr)
 
     # Wrap the LDdecode creation so that the signal handler is not taken by sub-threads,
     # allowing SIGINT/control-C's to be handled cleanly
@@ -832,6 +859,14 @@ def main(args=None, use_gui=False):
         sys.exit(1)
     finally:
         vhsd.close()
+
+    if use_rf:
+        backend = vhsd.rf.vulkan_rf
+        if args.vulkan_rf_fast:
+            detail = f"{backend.chroma_rechecks} CPU chroma recalculations"
+        else:
+            detail = f"{backend.corrected} CPU corrections"
+        print(f"VkFFT processed {backend.processed} RF blocks, {detail}", file=sys.stderr)
 
     if vhsd.fields_written:
         print("\nCompleted: saving JSON and exiting.", file=sys.stderr)

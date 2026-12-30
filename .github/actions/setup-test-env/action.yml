@@ -19,7 +19,9 @@ runs:
         sudo apt update
         sudo apt install -y --no-install-recommends libportaudio2
         if [[ ${VHS_BUILD_VULKAN:-0} == 1 ]]; then
-          sudo apt install -y --no-install-recommends libvulkan-dev glslang-tools mesa-vulkan-drivers
+          sudo apt install -y --no-install-recommends libvulkan-dev glslang-dev glslang-tools mesa-vulkan-drivers pkg-config
+          python docker/fetch-vkfft.py "$RUNNER_TEMP/vkfft"
+          echo "VKFFT_INCLUDE=$RUNNER_TEMP/vkfft" >> "$GITHUB_ENV"
         fi
 
     - name: Install package with test dependencies

@@ -220,3 +220,30 @@ def test_writer_error_reaches_caller():
             pipeline.run(decoder, 1, write_snapshot=fail)
     finally:
         pipeline.close()
+
+
+@pytest.mark.parametrize("threads", [0, 3])
+def test_batched_cache_overlap_and_partial_prefetch(threads):
+    rf = Source()
+    batches = []
+
+    def process(blocks):
+        batches.append(tuple(row[0] for row in blocks))
+        return [rf.demodblock(row) for row in blocks]
+
+    rf.vulkan_rf = SimpleNamespace(batch_size=2, process=process)
+    cache = DemodCacheTape(rf, None, rf, {}, cachesize=6, num_worker_threads=threads)
+    try:
+        # Three requested blocks, followed by three prefetched blocks.
+        first = cache.read(0, 12)
+        second = cache.read(7, 24)
+        np.testing.assert_array_equal(first["video"]["demod"], np.arange(2, 20))
+        np.testing.assert_array_equal(second["video"]["demod"], np.arange(8, 38))
+        assert sorted(batches) == [(0, 6), (12,), (18, 24), (30,)]
+        assert cache.read(36, 1) is None
+        cache.flush_demod()
+        cache.read(0, 6)
+        cache.flush_demod()
+        assert len(batches) == 7
+    finally:
+        cache.end()

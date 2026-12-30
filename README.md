@@ -328,7 +328,7 @@ Current native GUI launch targets include:
 ## CLI 
 
 
-On Linux, the optional [Vulkan backend](docker/VULKAN.md) runs time-base correction on a GPU. Start with `--vulkan-verify` to check every field against the CPU. The default decoder uses the CPU.
+On Linux, the optional [Vulkan backend](docker/VULKAN.md) runs time-base correction and batched RF processing with VkFFT. Use `--vulkan-rf` for CPU-checked RF decoding or `--vulkan-verify` to check time-base correction alone. The default decoder uses the CPU.
 
 Use `cd vhs-decode` to enter into the directory to run commands, `cd ..` to go back a directory.
 

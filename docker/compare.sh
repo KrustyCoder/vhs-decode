@@ -27,7 +27,13 @@ decode() {
         local -a flags
         local -a gpu=()
         if [[ $tree == candidate && ${VHS_BUILD_VULKAN:-0} == 1 ]]; then
-            gpu+=(--vulkan-verify)
+            case ${VHS_VULKAN_RF:-0} in
+                0) gpu+=(--vulkan-verify) ;;
+                1) gpu+=(--vulkan-rf) ;;
+                verify) gpu+=(--vulkan-rf --vulkan-verify) ;;
+                fast) gpu+=(--vulkan-rf-fast) ;;
+                *) echo "Invalid VHS_VULKAN_RF setting" >&2; exit 1 ;;
+            esac
             if [[ -n ${VHS_VULKAN_DEVICE:-} ]]; then
                 gpu+=(--vulkan-device "$VHS_VULKAN_DEVICE")
             fi

@@ -22,8 +22,10 @@ jobs:
 
     - name: Run unit tests
       timeout-minutes: 5
-      # Run from /tmp so Python imports the installed package (with compiled
-      # C++ extensions) rather than the source tree.
+      # Subprocess tests also change into the checkout. Keep those imports
+      # on the installed wheel so they can load the compiled extensions.
+      env:
+        PYTHONSAFEPATH: "1"
       shell: bash
       run: |
         cd /tmp

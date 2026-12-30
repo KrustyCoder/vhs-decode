@@ -152,6 +152,11 @@ class VHSDecode(ldd.LDdecode):
             self.rf.scale_field = field_resampler.scale_field
         self.FieldClass = field_class_from_formats(system, tape_format)
 
+        if "vulkan_rf" in extra_options:
+            from vhsdecode.vulkan_rf import RFBackend
+
+            self.rf.vulkan_rf = RFBackend(self.rf, *extra_options["vulkan_rf"])
+
         self.demodcache = DemodCacheTape(
             self.rf,
             self.infile,
@@ -1155,9 +1160,20 @@ class VHSRFDecode(ldd.RFDecode):
     def demodblock(
         self, data=None, mtf_level=0, fftdata=None, cut=False, thread_benchmark=False
     ):
-        rv = {}
-        demod_block_debug = False
         demod_start_time = time.time()
+        data, demod, env, debug = self._demod_rf(data, fftdata)
+        rv = self._finish_demod(data, demod, env, cut, debug=debug)
+        demod_end_time = time.time()
+        if thread_benchmark:
+            ldd.logger.debug(
+                "Demod thread %d, work done in %.02f msec"
+                % (os.getpid(), (demod_end_time - demod_start_time) * 1e3)
+            )
+
+        return rv
+
+    def _demod_rf(self, data, fftdata=None):
+        demod_block_debug = False
         if fftdata is not None:
             indata_fft = fftdata
         elif data is not None:
@@ -1184,34 +1200,16 @@ class VHSRFDecode(ldd.RFDecode):
             np.single
         )
 
-        # Calculate an evelope with signal strength using absolute of hilbert transform.
-        # Roll this a bit to compensate for filter delay, value eyballed for now.
-        np.abs(raw_filtered, out=raw_filtered)
-        raw_env = np.roll(raw_filtered, 4)
-        del raw_filtered
-        # Downconvert to single precision for some possible speedup since we don't need
-        # super high accuracy for the dropout detection.
-        env = filter_sos(self.Filters["FEnvPost"], raw_env)
-
-        del raw_env
-        env_mean = np.mean(env)
-
-        # Boost high frequencies in areas where the signal is weak to reduce missed zero crossings
-        # on sharp transitions. Using filtfilt to avoid phase issues.
-        if len(np.where(env == 0)[0]) == 0:  # checks for zeroes on env
-            if self._high_boost is not None:
-                data_filtered = npfft.ifft(indata_fft).real
-                high_part = filter_sos(self.Filters["RFTop"], data_filtered) * (
-                    (env_mean * 0.9) / env
-                )
-                del data_filtered
-                indata_fft += npfft.fft(high_part * self._high_boost)
-        else:
-            ldd.logger.warning("RF signal is weak. Is your deck tracking properly?")
+        env, boost = self._envelope_boost(
+            raw_filtered, lambda: npfft.ifft(indata_fft).real
+        )
+        if boost is not None:
+            indata_fft += npfft.fft(boost)
 
         hilbert = npfft.ifft(indata_fft * self.Filters["hilbert"])
 
-        if not demod_block_debug:
+        plot_magnitude = self.debug_plot and self.debug_plot.is_plot_requested("magdens")
+        if not demod_block_debug and not plot_magnitude:
             del indata_fft
 
         # FM demodulator
@@ -1230,6 +1228,29 @@ class VHSRFDecode(ldd.RFDecode):
                 demod = replace_spikes(demod, demod_b, check_value)
                 del demod_b
 
+        debug = (indata_fft, indata_fft_copy) if demod_block_debug else None
+        if plot_magnitude:
+            from vhsdecode.debug_plot import plot_magnitude_density
+
+            plot_magnitude_density(
+                raw_data=data[: self.blocklen],
+                filtered_data=npfft.ifft(indata_fft).real,
+                rfdecode=self,
+            )
+        return data, demod, env, debug
+
+    def _envelope_boost(self, raw_filtered, filtered):
+        # Compensate for the envelope filter delay before dropout detection.
+        env = filter_sos(self.Filters["FEnvPost"], np.roll(np.abs(raw_filtered), 4))
+        if np.any(env == 0):
+            ldd.logger.warning("RF signal is weak. Is your deck tracking properly?")
+        elif self._high_boost is not None:
+            high = filter_sos(self.Filters["RFTop"], filtered()) * ((np.mean(env) * 0.9) / env)
+            return env, high * self._high_boost
+        return env, None
+
+    def _finish_demod(self, data, demod, env, cut, chroma=None, debug=None):
+        """Apply the shared video equalization, de-emphasis and sync filters."""
         # Disabled if sharpness level is zero (default).
         # TODO: This should be done after the deemphasis steps
         if self._video_eq:
@@ -1284,30 +1305,27 @@ class VHSRFDecode(ldd.RFDecode):
         out_video05 = npfft.irfft(demod_fft * self.Filters["FVideo05"]).real
         out_video05 = np.roll(out_video05, -self.Filters["F05_offset"])
 
-        # Filter out the color-under signal from the raw data.
-        chroma_source = data if self.options.color_under else out_video
-        out_chroma = (
-            chroma_block_filter(
-                chroma_source,
-                self.Filters["FVideoBurstF"],
-                self.blocklen,
-                move=int(self.options.chroma_offset),
-            )
-            if not self._do_cafc
-            # if cafc is enabled, this filtering will be done after TBC
-            else data[: self.blocklen]
-        )
-
-        if self.debug_plot and self.debug_plot.is_plot_requested("magdens"):
-            from vhsdecode.debug_plot import plot_magnitude_density
-
-            plot_magnitude_density(
-                raw_data=data[: self.blocklen],
-                filtered_data=npfft.ifft(indata_fft).real,
-                rfdecode=self,
+        if chroma is None:
+            # Filter out the color-under signal from the raw data.
+            chroma_source = data if self.options.color_under else out_video
+            out_chroma = (
+                chroma_block_filter(
+                    chroma_source,
+                    self.Filters["FVideoBurstF"],
+                    self.blocklen,
+                    move=int(self.options.chroma_offset),
+                )
+                if not self._do_cafc
+                # if cafc is enabled, this filtering will be done after TBC
+                else data[: self.blocklen]
             )
 
-        if demod_block_debug:
+        else:
+            out_chroma = chroma
+
+        if debug is not None:
+            indata_fft, indata_fft_copy = debug
+            env_mean = np.mean(env)
             from vhsdecode.debug_plot import plot_input_data
 
             plot_input_data(
@@ -1334,15 +1352,5 @@ class VHSRFDecode(ldd.RFDecode):
             names=["demod", "demod_05", "demod_burst", "envelope"],
         )
 
-        rv["video"] = (
-            video_out[self.blockcut : -self.blockcut_end] if cut else video_out
-        )
-
-        demod_end_time = time.time()
-        if thread_benchmark:
-            ldd.logger.debug(
-                "Demod thread %d, work done in %.02f msec"
-                % (os.getpid(), (demod_end_time - demod_start_time) * 1e3)
-            )
-
-        return rv
+        video = video_out[self.blockcut : -self.blockcut_end] if cut else video_out
+        return {"video": video}

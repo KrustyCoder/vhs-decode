@@ -82,7 +82,8 @@ public:
         return result;
     }
 
-    static py::object take(Result& result) {
+    template<class Future>
+    static py::object take(Future& result) {
         if (result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             py::gil_scoped_release release;
             result.wait();

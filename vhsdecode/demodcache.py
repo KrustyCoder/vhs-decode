@@ -10,6 +10,7 @@ class DemodCacheTape:
         MTF_tolerance=0.05,
     ):
         self.rf = rf
+        self.vulkan_rf = getattr(rf, "vulkan_rf", None)
         self.infile = infile
         self.loader = loader
         self.ended = False
@@ -50,6 +51,8 @@ class DemodCacheTape:
         for mapping in (self.rf.SysParams, self.rf.DecoderParams):
             mapping.update({key: value for key, value in params.items() if key in mapping})
         self.rf.computefilters()
+        if self.vulkan_rf is not None:
+            self.vulkan_rf.configure()
 
     def end(self):
         if not self.ended:

@@ -1,0 +1,65 @@
+#version 450
+layout(local_size_x = 64) in;
+
+// Each slot holds a complete batch of complex doubles. Slot 0 is reused for
+// raw RF and boost. Slots 1, 2 and 3 hold the analytic signal,
+// chroma and the filtered spectrum across the CPU envelope calculation.
+layout(std430, binding = 0) buffer Arena { dvec2 samples[]; };
+layout(std430, binding = 1) readonly buffer Filters { dvec4 coeff[]; };
+layout(std430, binding = 2) writeonly buffer Demod { vec2 fm[]; };
+layout(push_constant) uniform Params { uint stage; uint n; uint stride; float frequency; };
+
+// Keep the same float operation order as cpp/demod.hpp.
+float phase(dvec2 z) {
+    const float pi = 3.14159265358979323846;
+    precise float x = float(z.x);
+    precise float y = float(z.y);
+    x += uintBitsToFloat((floatBitsToUint(x) & 0x80000000u) | 0x00800000u);
+    bool swap = abs(x) < abs(y);
+    precise float t = swap ? x / y : y / x;
+    precise float s = t * t;
+    precise float angle = t * (0.99997726 + s * (-0.33262347 + s * (0.19354346 +
+        s * (-0.11643287 + s * (0.05265332 - s * 0.01172120)))));
+    if (swap) angle = (t >= 0 ? pi / 2 : -pi / 2) - angle;
+    if (x < 0) angle += y >= 0 ? pi : -pi;
+    return angle;
+}
+
+float unwrap_pair(float current, float previous) {
+    const float tau = 6.28318530717958647692;
+    precise float diff = current - previous;
+    precise float wrapped = diff - floor(diff / tau) * tau;
+    precise float scaled = wrapped * frequency;
+    return scaled / tau;
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint k = i % n;
+    if (stage == 0) {
+        dvec4 f = coeff[k];
+        precise dvec2 raw = samples[i];
+        precise dvec2 filtered = (raw * f.x) * f.y;
+        samples[3 * stride + i] = filtered;
+        samples[2 * stride + i] = raw * f.w;
+        samples[stride + i] = filtered * f.z;
+        samples[i] = filtered;
+    } else if (stage == 1) {
+        precise dvec2 boosted = samples[3 * stride + i] + samples[i];
+        samples[stride + i] = boosted * coeff[k].z;
+    } else {
+        // Never difference across a block boundary. The differential FM
+        // signal supplies replacement samples for the CPU spike detector.
+        if (k == 0) {
+            fm[i] = vec2(0);
+            return;
+        }
+        uint j = stride + i;
+        precise dvec2 a = samples[j];
+        precise dvec2 b = samples[j-1];
+        precise dvec2 prev = k == 1 ? dvec2(0) : b - samples[j-2];
+        precise dvec2 delta = a - b;
+        fm[i] = vec2(unwrap_pair(phase(a), phase(b)),
+                     unwrap_pair(phase(delta), phase(prev)));
+    }
+}
